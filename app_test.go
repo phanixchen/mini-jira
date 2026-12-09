@@ -1338,3 +1338,96 @@ func TestSearchPaginationReloadAndErrorStates(t *testing.T) {
 		t.Fatalf("expected 502 read failure message, got %d:\n%s", failResp.StatusCode, failBody)
 	}
 }
+
+func TestSearchFilterPaginationPreservesJQLAndErrorClearsStaleResults(t *testing.T) {
+	filterByIDCalls := 0
+	filterJQL := `status = "To Do"`
+	failMyFilters := true
+	var seenSearchJQLs []string
+	var sawIncludeFavs bool
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case "/ex/jira/site-a/rest/api/3/filter/my":
+			if r.URL.Query().Get("includeFavourites") == "true" {
+				sawIncludeFavs = true
+			}
+			if failMyFilters {
+				http.Error(w, "temporary filter outage", 503)
+				return
+			}
+			fmt.Fprint(w, `[{"id":"77","name":"Team Filter","jql":"status = \"To Do\""}]`)
+		case "/ex/jira/site-a/rest/api/3/filter/77":
+			filterByIDCalls++
+			fmt.Fprintf(w, `{"id":"77","name":"Team Filter","jql":%q}`, filterJQL)
+		case "/ex/jira/site-a/rest/api/3/search/jql":
+			var req struct {
+				JQL           string `json:"jql"`
+				NextPageToken string `json:"nextPageToken"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			seenSearchJQLs = append(seenSearchJQLs, req.JQL)
+			if req.NextPageToken == "" {
+				fmt.Fprint(w, `{"isLast":false,"nextPageToken":"tok-2","issues":[{"key":"ALP-1","fields":{"summary":"First row","status":{"name":"To Do"},"project":{"id":"100"}}}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"isLast":true,"issues":[{"key":"ALP-2","fields":{"summary":"Second row","status":{"name":"To Do"},"project":{"id":"100"}}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// Transient myFilters failure shows error and retries on next visit instead of caching empty forever
+	firstPage := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(firstPage, "無法載入已存 Filter 清單") || !sawIncludeFavs {
+		t.Fatalf("expected filter load error and includeFavourites=true, got:\n%s", firstPage)
+	}
+	failMyFilters = false
+	retryPage := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(retryPage, "Team Filter") {
+		t.Fatalf("expected filter list to recover on revisit, got:\n%s", retryPage)
+	}
+
+	// Execute Filter -> then Jira changes Filter JQL -> Load More must keep original JQL without re-calling filterByID
+	postForm(t, app, "/search", url.Values{"mode": {"filter"}, "filter_id": {"77"}}, sess)
+	filterJQL = `status = "Done"`
+	postForm(t, app, "/search/more", nil, sess)
+	if filterByIDCalls != 1 {
+		t.Fatalf("Load More should not re-fetch filter definition, filterByIDCalls=%d", filterByIDCalls)
+	}
+	if len(seenSearchJQLs) != 2 || seenSearchJQLs[0] != seenSearchJQLs[1] {
+		t.Fatalf("Load More should continue with original JQL, got %q", seenSearchJQLs)
+	}
+
+	// Reload re-fetches updated Filter JQL
+	postForm(t, app, "/search/reload", nil, sess)
+	if filterByIDCalls != 2 || !strings.Contains(seenSearchJQLs[2], `status = "Done"`) {
+		t.Fatalf("Reload should use updated filter JQL, calls=%d jqls=%q", filterByIDCalls, seenSearchJQLs)
+	}
+
+	// Failed Filter search clears stale rows and pagination
+	resp := postForm(t, app, "/search", url.Values{"mode": {"filter"}, "filter_id": {""}}, sess)
+	body := readBody(t, resp)
+	if resp.StatusCode != 400 || strings.Contains(body, "ALP-1") || strings.Contains(body, "載入更多") {
+		t.Fatalf("failed filter search should clear stale rows and pagination, got %d:\n%s", resp.StatusCode, body)
+	}
+}

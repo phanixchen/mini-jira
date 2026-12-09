@@ -404,6 +404,21 @@ func (p provider) getJiraJSON(ctx context.Context, token, siteID, path string, o
 	return p.readJSON(req, out)
 }
 
+func (p provider) postJiraJSON(ctx context.Context, token, siteID, path string, body, out any) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	u := fmt.Sprintf("%s/%s%s", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), path)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	return p.readJSON(req, out)
+}
+
 func (p provider) issueTypes(ctx context.Context, token, siteID, projectID string) ([]issueType, error) {
 	var all []issueType
 	startAt := 0
@@ -487,19 +502,8 @@ func (p provider) createIssue(ctx context.Context, token, siteID string, draft i
 	if draft.StoryPointsFieldID != "" && draft.StoryPoints != nil {
 		fields[draft.StoryPointsFieldID] = *draft.StoryPoints
 	}
-	payload, err := json.Marshal(map[string]any{"fields": fields})
-	if err != nil {
-		return createdIssue{}, err
-	}
-	u := fmt.Sprintf("%s/%s/rest/api/3/issue", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
-	if err != nil {
-		return createdIssue{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
 	var created createdIssue
-	if err := p.readJSON(req, &created); err != nil {
+	if err := p.postJiraJSON(ctx, token, siteID, "/rest/api/3/issue", map[string]any{"fields": fields}, &created); err != nil {
 		return createdIssue{}, err
 	}
 	if created.Key == "" {
@@ -608,7 +612,7 @@ func extractSprintName(raw any) string {
 
 func (p provider) myFilters(ctx context.Context, token, siteID string) ([]savedFilter, error) {
 	var filters []savedFilter
-	if err := p.getJiraJSON(ctx, token, siteID, "/rest/api/3/filter/my", &filters); err != nil {
+	if err := p.getJiraJSON(ctx, token, siteID, "/rest/api/3/filter/my?includeFavourites=true", &filters); err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(filters, func(f savedFilter) bool { return f.ID == "" }), nil
@@ -653,17 +657,6 @@ func (p provider) searchIssues(ctx context.Context, token string, req searchRequ
 	if req.nextPageToken != "" {
 		body["nextPageToken"] = req.nextPageToken
 	}
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return searchPage{}, err
-	}
-	u := fmt.Sprintf("%s/%s/rest/api/3/search/jql", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(req.siteID))
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
-	if err != nil {
-		return searchPage{}, err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+token)
-	httpReq.Header.Set("Content-Type", "application/json")
 	var res struct {
 		IsLast        *bool  `json:"isLast"`
 		NextPageToken string `json:"nextPageToken"`
@@ -672,7 +665,7 @@ func (p provider) searchIssues(ctx context.Context, token string, req searchRequ
 			Fields map[string]any `json:"fields"`
 		} `json:"issues"`
 	}
-	if err := p.readJSON(httpReq, &res); err != nil {
+	if err := p.postJiraJSON(ctx, token, req.siteID, "/rest/api/3/search/jql", body, &res); err != nil {
 		return searchPage{}, err
 	}
 	var rows []searchRow

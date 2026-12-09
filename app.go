@@ -277,14 +277,29 @@ func loadBoard(ctx context.Context, p provider, entry session, preferredSprintID
 	return bv, nil
 }
 
+const (
+	searchModeJQL    = "jql"
+	searchModeFilter = "filter"
+)
+
+type searchInput struct {
+	mode          string
+	jql           string
+	filterID      string
+	nextPageToken string
+	appendRows    bool
+}
+
 type searchView struct {
 	SiteID        string
 	ProjectID     string
 	BoardID       int
 	FiltersLoaded bool
+	FiltersError  string
 	Filters       []savedFilter
 	Mode          string
 	JQL           string
+	ResolvedJQL   string
 	FilterID      string
 	FilterName    string
 	Rows          []searchRow
@@ -296,6 +311,15 @@ type searchView struct {
 
 func (sv searchView) matches(sc scope) bool {
 	return sv.SiteID == sc.siteID && sv.ProjectID == sc.projectID && sv.BoardID == sc.boardID
+}
+
+func (sv *searchView) clearResults() {
+	sv.Rows = nil
+	sv.ResolvedJQL = ""
+	sv.FilterName = ""
+	sv.NextPageToken = ""
+	sv.HasMore = false
+	sv.Searched = false
 }
 
 func ensureSearchView(ctx context.Context, p provider, entry session) searchView {
@@ -314,8 +338,11 @@ func ensureSearchView(ctx context.Context, p provider, entry session) searchView
 	if !sv.FiltersLoaded {
 		if filters, err := p.myFilters(ctx, entry.token, curSite.ID); err == nil {
 			sv.Filters = filters
+			sv.FiltersError = ""
+			sv.FiltersLoaded = true
+		} else {
+			sv.FiltersError = "無法載入已存 Filter 清單。"
 		}
-		sv.FiltersLoaded = true
 	}
 	return sv
 }
@@ -335,61 +362,65 @@ func classifySearchError(err error) (int, string) {
 	return 502, "無法讀取查詢結果：無法連線至 Jira。"
 }
 
-func executeSearch(ctx context.Context, p provider, entry session, sv searchView, mode, jql, filterID, nextPageToken string, appendRows bool) (searchView, int, error) {
+func executeSearch(ctx context.Context, p provider, entry session, sv searchView, in searchInput) (searchView, int, error) {
 	curSite, curProj, _, ok := entry.activeBoardScope()
 	if !ok {
 		return sv, 400, errors.New("請先選擇站台、專案與 Board。")
 	}
-	rawJQL := jql
-	filterName := ""
-	switch mode {
-	case "filter":
-		if strings.TrimSpace(filterID) == "" {
-			sv.Mode = "filter"
+	mode := in.mode
+	if mode != searchModeFilter {
+		mode = searchModeJQL
+	}
+	rawJQL := in.jql
+	filterName := sv.FilterName
+	if in.appendRows {
+		rawJQL = sv.ResolvedJQL
+	} else if mode == searchModeFilter {
+		if strings.TrimSpace(in.filterID) == "" {
+			sv.Mode = searchModeFilter
 			sv.FilterID = ""
+			sv.clearResults()
 			sv.Error = "查詢條件無效：請選擇已存 Filter。"
 			return sv, 400, errors.New(sv.Error)
 		}
-		f, err := p.filterByID(ctx, entry.token, curSite.ID, filterID)
+		f, err := p.filterByID(ctx, entry.token, curSite.ID, in.filterID)
 		if err != nil {
 			status, msg := classifySearchError(err)
-			sv.Mode = "filter"
-			sv.FilterID = filterID
+			sv.Mode = searchModeFilter
+			sv.FilterID = in.filterID
+			sv.clearResults()
 			sv.Error = msg
 			return sv, status, err
 		}
 		rawJQL = f.JQL
 		filterName = f.Name
-	default:
-		mode = "jql"
+	} else {
+		filterName = ""
 	}
 	page, err := p.searchIssues(ctx, entry.token, searchRequest{
 		siteID:        curSite.ID,
 		siteURL:       curSite.URL,
 		projectID:     curProj.ID,
 		rawJQL:        rawJQL,
-		nextPageToken: nextPageToken,
+		nextPageToken: in.nextPageToken,
 	})
 	if err != nil {
 		status, msg := classifySearchError(err)
 		sv.Mode = mode
-		sv.JQL = jql
-		sv.FilterID = filterID
-		sv.FilterName = filterName
-		sv.Error = msg
-		if !appendRows {
-			sv.Rows = nil
-			sv.NextPageToken = ""
-			sv.HasMore = false
-			sv.Searched = false
+		sv.JQL = in.jql
+		sv.FilterID = in.filterID
+		if !in.appendRows {
+			sv.clearResults()
 		}
+		sv.Error = msg
 		return sv, status, err
 	}
 	sv.Mode = mode
-	sv.JQL = jql
-	sv.FilterID = filterID
+	sv.JQL = in.jql
+	sv.ResolvedJQL = rawJQL
+	sv.FilterID = in.filterID
 	sv.FilterName = filterName
-	if appendRows {
+	if in.appendRows {
 		sv.Rows = append(append([]searchRow(nil), sv.Rows...), page.Rows...)
 	} else {
 		sv.Rows = page.Rows
@@ -605,7 +636,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		form := loadCreateForm(c.Context(), p, entry, c.Query("issue_type"))
 		return c.Render("home", homeData(entry, "", form))
 	})
-	app.Post("/search", func(c fiber.Ctx) error {
+	handleSearch := func(c fiber.Ctx, build func(searchView) (searchInput, bool)) error {
 		key := c.Cookies(sessionCookie)
 		entry := store.current(key)
 		if entry.token == "" {
@@ -615,7 +646,11 @@ func newApp(p provider, dataDir string) *fiber.App {
 			return c.Status(400).Render("home", homeData(entry, "請先選擇 Board 後再執行查詢。", nil))
 		}
 		sv := ensureSearchView(c.Context(), p, entry)
-		sv, status, err := executeSearch(c.Context(), p, entry, sv, c.FormValue("mode"), c.FormValue("jql"), c.FormValue("filter_id"), "", false)
+		in, ok := build(sv)
+		if !ok {
+			return c.Redirect().To("/")
+		}
+		sv, status, err := executeSearch(c.Context(), p, entry, sv, in)
 		store.update(key, func(e *session) {
 			e.search = sv
 		})
@@ -625,54 +660,41 @@ func newApp(p provider, dataDir string) *fiber.App {
 			return c.Status(status).Render("home", homeData(entry, "", form))
 		}
 		return c.Redirect().To("/")
+	}
+	app.Post("/search", func(c fiber.Ctx) error {
+		return handleSearch(c, func(searchView) (searchInput, bool) {
+			return searchInput{
+				mode:     c.FormValue("mode"),
+				jql:      c.FormValue("jql"),
+				filterID: c.FormValue("filter_id"),
+			}, true
+		})
 	})
 	app.Post("/search/more", func(c fiber.Ctx) error {
-		key := c.Cookies(sessionCookie)
-		entry := store.current(key)
-		if entry.token == "" {
-			return c.Redirect().To("/")
-		}
-		if _, _, _, ok := entry.activeBoardScope(); !ok {
-			return c.Status(400).Render("home", homeData(entry, "請先選擇 Board 後再執行查詢。", nil))
-		}
-		sv := ensureSearchView(c.Context(), p, entry)
-		if !sv.Searched || !sv.HasMore || sv.NextPageToken == "" {
-			return c.Redirect().To("/")
-		}
-		sv, status, err := executeSearch(c.Context(), p, entry, sv, sv.Mode, sv.JQL, sv.FilterID, sv.NextPageToken, true)
-		store.update(key, func(e *session) {
-			e.search = sv
+		return handleSearch(c, func(sv searchView) (searchInput, bool) {
+			if !sv.Searched || !sv.HasMore || sv.NextPageToken == "" {
+				return searchInput{}, false
+			}
+			return searchInput{
+				mode:          sv.Mode,
+				jql:           sv.JQL,
+				filterID:      sv.FilterID,
+				nextPageToken: sv.NextPageToken,
+				appendRows:    true,
+			}, true
 		})
-		if err != nil {
-			entry.search = sv
-			form := loadCreateForm(c.Context(), p, entry, "")
-			return c.Status(status).Render("home", homeData(entry, "", form))
-		}
-		return c.Redirect().To("/")
 	})
 	app.Post("/search/reload", func(c fiber.Ctx) error {
-		key := c.Cookies(sessionCookie)
-		entry := store.current(key)
-		if entry.token == "" {
-			return c.Redirect().To("/")
-		}
-		if _, _, _, ok := entry.activeBoardScope(); !ok {
-			return c.Status(400).Render("home", homeData(entry, "請先選擇 Board 後再執行查詢。", nil))
-		}
-		sv := ensureSearchView(c.Context(), p, entry)
-		if !sv.Searched {
-			return c.Redirect().To("/")
-		}
-		sv, status, err := executeSearch(c.Context(), p, entry, sv, sv.Mode, sv.JQL, sv.FilterID, "", false)
-		store.update(key, func(e *session) {
-			e.search = sv
+		return handleSearch(c, func(sv searchView) (searchInput, bool) {
+			if !sv.Searched {
+				return searchInput{}, false
+			}
+			return searchInput{
+				mode:     sv.Mode,
+				jql:      sv.JQL,
+				filterID: sv.FilterID,
+			}, true
 		})
-		if err != nil {
-			entry.search = sv
-			form := loadCreateForm(c.Context(), p, entry, "")
-			return c.Status(status).Render("home", homeData(entry, "", form))
-		}
-		return c.Redirect().To("/")
 	})
 	app.Post("/board/sprint", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)

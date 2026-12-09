@@ -168,6 +168,10 @@
           </label>
           <button type="submit">執行 Filter</button>
         </form>
+        {{else if .Search.FiltersError}}
+        <p class="notice notice-err" role="alert">{{.Search.FiltersError}}</p>
+        {{else}}
+        <p>目前沒有可用的已存 Filter。</p>
         {{end}}
       </div>
       {{if .Search.Error}}
