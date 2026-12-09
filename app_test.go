@@ -1053,3 +1053,66 @@ func TestSprintBoardCachesViewUntilManualReloadAndClearsOnScopeSwitch(t *testing
 		t.Fatalf("expected board cleared when switching to project without board, got:\n%s", body)
 	}
 }
+
+func TestSprintBoardReloadFailurePreservesCachedViewAndSelectedSprint(t *testing.T) {
+	failSprints := false
+	failIssues := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Board 10","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			if failSprints {
+				http.Error(w, "sprint api down", 503)
+				return
+			}
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"},{"id":52,"name":"Sprint 52","state":"active"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/52/issue":
+			if failIssues {
+				http.Error(w, "issue api down", 503)
+				return
+			}
+			fmt.Fprint(w, `{"total":1,"issues":[{"key":"ALP-2","fields":{"summary":"Kept card","status":{"name":"To Do"},"project":{"id":"100"}}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+	visit(t, app, "/", sess)
+	postForm(t, app, "/board/sprint", url.Values{"sprint_id": {"52"}}, sess)
+
+	// Reload failure on issues returns 502 and preserves Sprint 52 + Kept card
+	failIssues = true
+	resp := postForm(t, app, "/board/reload", nil, sess)
+	body := readBody(t, resp)
+	if resp.StatusCode != 502 || !strings.Contains(body, "無法取得看板卡片資料") || !strings.Contains(body, "Sprint 52") || !strings.Contains(body, "Kept card") {
+		t.Fatalf("expected 502 preserving cached board on issue fetch failure, got %d:\n%s", resp.StatusCode, body)
+	}
+
+	// Reload failure on sprints returns 502 and preserves Sprint 52 + Kept card, and GET / still serves cached Sprint 52
+	failIssues = false
+	failSprints = true
+	resp = postForm(t, app, "/board/reload", nil, sess)
+	body = readBody(t, resp)
+	if resp.StatusCode != 502 || !strings.Contains(body, "無法取得進行中的 Sprint 清單") || !strings.Contains(body, "Sprint 52") || !strings.Contains(body, "Kept card") {
+		t.Fatalf("expected 502 preserving cached board on sprint fetch failure, got %d:\n%s", resp.StatusCode, body)
+	}
+	revisit := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(revisit, "Sprint 52") || !strings.Contains(revisit, "Kept card") {
+		t.Fatalf("expected revisit after failed reload to still show cached Sprint 52, got:\n%s", revisit)
+	}
+}

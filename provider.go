@@ -257,16 +257,33 @@ func (p provider) boardEstimationField(ctx context.Context, token, siteID string
 	return "customfield_10016"
 }
 
-func (p provider) sprintBoardCards(ctx context.Context, token, siteID, siteURL, projectID string, boardID, sprintID int) ([]boardCard, error) {
-	pointsField := p.boardEstimationField(ctx, token, siteID, boardID)
+type sprintQuery struct {
+	siteID    string
+	siteURL   string
+	projectID string
+	boardID   int
+	sprintID  int
+}
+
+func nestedString(fields map[string]any, key, sub string) string {
+	m, ok := fields[key].(map[string]any)
+	if !ok {
+		return ""
+	}
+	s, _ := m[sub].(string)
+	return s
+}
+
+func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQuery) ([]boardCard, error) {
+	pointsField := p.boardEstimationField(ctx, token, q.siteID, q.boardID)
 	var cards []boardCard
 	startAt := 0
 	for {
-		q := url.Values{
-			"jql":     {"project = " + projectID},
+		params := url.Values{
+			"jql":     {"project = " + q.projectID},
 			"startAt": {strconv.Itoa(startAt)},
 		}
-		path := fmt.Sprintf("/rest/agile/1.0/board/%d/sprint/%d/issue?%s", boardID, sprintID, q.Encode())
+		path := fmt.Sprintf("/rest/agile/1.0/board/%d/sprint/%d/issue?%s", q.boardID, q.sprintID, params.Encode())
 		var page struct {
 			Total  int `json:"total"`
 			Issues []struct {
@@ -274,36 +291,28 @@ func (p provider) sprintBoardCards(ctx context.Context, token, siteID, siteURL, 
 				Fields map[string]any `json:"fields"`
 			} `json:"issues"`
 		}
-		if err := p.getJiraJSON(ctx, token, siteID, path, &page); err != nil {
+		if err := p.getJiraJSON(ctx, token, q.siteID, path, &page); err != nil {
 			return nil, err
 		}
 		for _, issue := range page.Issues {
 			if issue.Key == "" {
 				continue
 			}
-			if proj, ok := issue.Fields["project"].(map[string]any); ok {
-				if id, ok := proj["id"].(string); ok && id != "" && id != projectID {
-					continue
-				}
+			if id := nestedString(issue.Fields, "project", "id"); id != "" && id != q.projectID {
+				continue
 			}
 			summary, _ := issue.Fields["summary"].(string)
-			status := "未分類"
-			if st, ok := issue.Fields["status"].(map[string]any); ok {
-				if name, ok := st["name"].(string); ok && name != "" {
-					status = name
-				}
+			status := nestedString(issue.Fields, "status", "name")
+			if status == "" {
+				status = "未分類"
 			}
-			assignee := "未指派"
-			if asg, ok := issue.Fields["assignee"].(map[string]any); ok {
-				if name, ok := asg["displayName"].(string); ok && name != "" {
-					assignee = name
-				}
+			assignee := nestedString(issue.Fields, "assignee", "displayName")
+			if assignee == "" {
+				assignee = "未指派"
 			}
 			points := ""
-			if rawPts, ok := issue.Fields[pointsField]; ok {
-				if num, ok := rawPts.(float64); ok {
-					points = strconv.FormatFloat(num, 'f', -1, 64)
-				}
+			if num, ok := issue.Fields[pointsField].(float64); ok {
+				points = strconv.FormatFloat(num, 'f', -1, 64)
 			}
 			cards = append(cards, boardCard{
 				Key:      issue.Key,
@@ -311,7 +320,7 @@ func (p provider) sprintBoardCards(ctx context.Context, token, siteID, siteURL, 
 				Status:   status,
 				Assignee: assignee,
 				Points:   points,
-				URL:      jiraURL(siteURL, "/browse/"+url.PathEscape(issue.Key)),
+				URL:      jiraURL(q.siteURL, "/browse/"+url.PathEscape(issue.Key)),
 			})
 		}
 		startAt += len(page.Issues)

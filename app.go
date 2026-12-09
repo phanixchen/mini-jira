@@ -85,6 +85,11 @@ func (e session) currentSite() *site       { return findSite(e.sites, e.scope.si
 func (e session) currentProject() *project { return findProject(e.scope.projects, e.scope.projectID) }
 func (e session) currentBoard() *board     { return findBoard(e.scope.boards, e.scope.boardID) }
 
+func (e session) activeBoardScope() (*site, *project, *board, bool) {
+	s, pr, b := e.currentSite(), e.currentProject(), e.currentBoard()
+	return s, pr, b, s != nil && pr != nil && b != nil
+}
+
 func (s *sessions) issue(c fiber.Ctx, entry session, name, path string) {
 	key := rand.Text()
 	s.Lock()
@@ -217,12 +222,28 @@ func groupCardsByStatus(cards []boardCard) []boardColumn {
 	return cols
 }
 
-func loadBoard(ctx context.Context, p provider, entry session, preferredSprintID int) boardView {
-	curSite := entry.currentSite()
-	curProj := entry.currentProject()
-	curBoard := entry.currentBoard()
-	if curSite == nil || curProj == nil || curBoard == nil {
-		return boardView{}
+func fetchSprintCards(ctx context.Context, p provider, token string, curSite *site, curProj *project, curBoard *board, bv *boardView, sprintID int) error {
+	cards, err := p.sprintBoardCards(ctx, token, sprintQuery{
+		siteID:    curSite.ID,
+		siteURL:   curSite.URL,
+		projectID: curProj.ID,
+		boardID:   curBoard.ID,
+		sprintID:  sprintID,
+	})
+	if err != nil {
+		return err
+	}
+	bv.SprintID = sprintID
+	bv.Columns = groupCardsByStatus(cards)
+	bv.Error = ""
+	bv.Loaded = true
+	return nil
+}
+
+func loadBoard(ctx context.Context, p provider, entry session, preferredSprintID int) (boardView, error) {
+	curSite, curProj, curBoard, ok := entry.activeBoardScope()
+	if !ok {
+		return boardView{}, nil
 	}
 	bv := boardView{
 		SiteID:    curSite.ID,
@@ -232,12 +253,12 @@ func loadBoard(ctx context.Context, p provider, entry session, preferredSprintID
 	sprints, err := p.activeSprints(ctx, entry.token, curSite.ID, curBoard.ID)
 	if err != nil {
 		bv.Error = "無法取得進行中的 Sprint 清單。"
-		return bv
+		return bv, err
 	}
 	bv.Sprints = sprints
 	bv.Loaded = true
 	if len(sprints) == 0 {
-		return bv
+		return bv, nil
 	}
 	targetSprintID := 0
 	if len(sprints) == 1 {
@@ -246,22 +267,19 @@ func loadBoard(ctx context.Context, p provider, entry session, preferredSprintID
 		targetSprintID = preferredSprintID
 	}
 	if targetSprintID == 0 {
-		return bv
+		return bv, nil
 	}
-	cards, err := p.sprintBoardCards(ctx, entry.token, curSite.ID, curSite.URL, curProj.ID, curBoard.ID, targetSprintID)
-	if err != nil {
+	if err := fetchSprintCards(ctx, p, entry.token, curSite, curProj, curBoard, &bv, targetSprintID); err != nil {
 		bv.Error = "無法取得看板卡片資料。"
-		return bv
+		return bv, err
 	}
-	bv.SprintID = targetSprintID
-	bv.Columns = groupCardsByStatus(cards)
-	return bv
+	return bv, nil
 }
 
 func homeData(entry session, message string, createForm *createFormView) fiber.Map {
 	var board *boardView
 	var currentSprint *sprint
-	if entry.currentSite() != nil && entry.currentProject() != nil && entry.currentBoard() != nil {
+	if _, _, _, ok := entry.activeBoardScope(); ok {
 		b := entry.board
 		board = &b
 		currentSprint = b.currentSprint()
@@ -437,8 +455,8 @@ func newApp(p provider, dataDir string) *fiber.App {
 	app.Get("/", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
 		entry := store.current(key)
-		if entry.token != "" && entry.currentSite() != nil && entry.currentProject() != nil && entry.currentBoard() != nil && !entry.board.matches(entry.scope) {
-			bv := loadBoard(c.Context(), p, entry, 0)
+		if _, _, _, ok := entry.activeBoardScope(); entry.token != "" && ok && !entry.board.matches(entry.scope) {
+			bv, _ := loadBoard(c.Context(), p, entry, 0)
 			store.update(key, func(e *session) {
 				e.board = bv
 			})
@@ -453,10 +471,8 @@ func newApp(p provider, dataDir string) *fiber.App {
 		if entry.token == "" {
 			return c.Redirect().To("/")
 		}
-		curSite := entry.currentSite()
-		curProj := entry.currentProject()
-		curBoard := entry.currentBoard()
-		if curSite == nil || curProj == nil || curBoard == nil {
+		curSite, curProj, curBoard, ok := entry.activeBoardScope()
+		if !ok {
 			return c.Status(400).Render("home", homeData(entry, "請先選擇站台、專案與 Board。", nil))
 		}
 		sprintID, err := strconv.Atoi(c.FormValue("sprint_id"))
@@ -465,19 +481,18 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		bv := entry.board
 		if !bv.matches(entry.scope) {
-			bv = loadBoard(c.Context(), p, entry, 0)
+			var loadErr error
+			bv, loadErr = loadBoard(c.Context(), p, entry, 0)
+			if loadErr != nil {
+				return c.Status(502).Render("home", homeData(entry, bv.Error, nil))
+			}
 		}
 		if findSprint(bv.Sprints, sprintID) == nil {
 			return c.Status(400).Render("home", homeData(entry, "無效的 Sprint 選擇。", nil))
 		}
-		cards, err := p.sprintBoardCards(c.Context(), entry.token, curSite.ID, curSite.URL, curProj.ID, curBoard.ID, sprintID)
-		if err != nil {
+		if err := fetchSprintCards(c.Context(), p, entry.token, curSite, curProj, curBoard, &bv, sprintID); err != nil {
 			return c.Status(502).Render("home", homeData(entry, "無法取得看板卡片資料。", nil))
 		}
-		bv.SprintID = sprintID
-		bv.Columns = groupCardsByStatus(cards)
-		bv.Error = ""
-		bv.Loaded = true
 		store.update(key, func(e *session) {
 			e.board = bv
 		})
@@ -489,10 +504,16 @@ func newApp(p provider, dataDir string) *fiber.App {
 		if entry.token == "" {
 			return c.Redirect().To("/")
 		}
-		if entry.currentSite() == nil || entry.currentProject() == nil || entry.currentBoard() == nil {
+		if _, _, _, ok := entry.activeBoardScope(); !ok {
 			return c.Status(400).Render("home", homeData(entry, "請先選擇站台、專案與 Board。", nil))
 		}
-		bv := loadBoard(c.Context(), p, entry, entry.board.SprintID)
+		bv, err := loadBoard(c.Context(), p, entry, entry.board.SprintID)
+		if err != nil {
+			preserved := entry
+			preserved.board.Error = bv.Error
+			form := loadCreateForm(c.Context(), p, entry, "")
+			return c.Status(502).Render("home", homeData(preserved, "", form))
+		}
 		store.update(key, func(e *session) {
 			e.board = bv
 		})

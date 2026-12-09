@@ -90,9 +90,10 @@
       </div>
       {{if .Board.Error}}
       <p class="notice notice-err" role="alert">{{.Board.Error}}</p>
-      {{else if not .Board.Sprints}}
+      {{end}}
+      {{if and .Board.Loaded (not .Board.Sprints)}}
       <p>目前沒有進行中的 Sprint。</p>
-      {{else}}
+      {{else if .Board.Sprints}}
       {{if gt (len .Board.Sprints) 1}}
       <form method="post" action="/board/sprint" style="margin-bottom: 1rem;">
         <label>目標 Sprint
