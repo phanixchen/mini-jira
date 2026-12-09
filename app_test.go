@@ -2161,3 +2161,97 @@ func TestUnsavedDrawerDraftGuardsAllThreeScopeSwitchesAndBlocksOutOfScopeEdit(t 
 		}
 	}
 }
+
+func TestEditIssueNormalizesCRLFPreservesUnknownAssigneeAndClearedDraft(t *testing.T) {
+	var lastPut map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Site A","url":"https://a.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"pa1","key":"PA1","name":"Project A1"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Board 10","type":"scrum"},{"id":11,"name":"Board 11","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint", "/ex/jira/site-a/rest/agile/1.0/board/11/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case "/ex/jira/site-a/rest/api/3/user/assignable/search":
+			// Current assignee u-old is NOT in assignable list
+			fmt.Fprint(w, `[{"accountId":"u-1","displayName":"Alice"}]`)
+		case "/ex/jira/site-a/rest/api/3/issue/PA1-1/editmeta":
+			fmt.Fprint(w, `{"fields":{
+				"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}},
+				"description":{"name":"Description","schema":{"type":"doc","system":"description"}},
+				"assignee":{"name":"Assignee","schema":{"type":"user","system":"assignee"}},
+				"customfield_10016":{"name":"Story Points","schema":{"type":"number"}}
+			}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/PA1-1":
+			if r.Method == "PUT" {
+				_ = json.NewDecoder(r.Body).Decode(&lastPut)
+				w.WriteHeader(204)
+				return
+			}
+			fmt.Fprint(w, `{
+				"key":"PA1-1",
+				"fields":{
+					"summary":"Old Title",
+					"project":{"id":"pa1"},
+					"status":{"name":"To Do"},
+					"assignee":{"accountId":"u-old","displayName":"Former Dev"},
+					"customfield_10016":5,
+					"description":{"type":"doc","version":1,"content":[
+						{"type":"paragraph","content":[{"type":"text","text":"Line 1"}]},
+						{"type":"paragraph","content":[{"type":"text","text":"Line 2"}]}
+					]}
+				}
+			}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"pa1"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// Opening PA1-1 includes current assignee u-old in dropdown options even if absent from assignableUsers
+	drawerPage := readBody(t, visit(t, app, "/issues/PA1-1", sess))
+	if !strings.Contains(drawerPage, `value="u-old" selected`) {
+		t.Fatalf("expected current assignee u-old preserved in select options:\n%s", drawerPage)
+	}
+
+	// Submitting CRLF description while only changing summary must NOT send description in PUT
+	resp := postForm(t, app, "/issues/PA1-1/edit", url.Values{
+		"site_id":      {"site-a"},
+		"project_id":   {"pa1"},
+		"summary":      {"New Title"},
+		"description":  {"Line 1\r\nLine 2"},
+		"assignee":     {"u-old"},
+		"story_points": {"5"},
+	}, sess)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 edit, got %d", resp.StatusCode)
+	}
+	f, _ := lastPut["fields"].(map[string]any)
+	if len(f) != 1 || f["summary"] != "New Title" {
+		t.Fatalf("expected only summary in PUT (no CRLF description or assignee), got: %#v", f)
+	}
+
+	// Clearing story_points in unsaved draft is preserved across "繼續編輯"
+	postForm(t, app, "/scope/board", url.Values{
+		"board_id":           {"11"},
+		"dirty":              {"1"},
+		"draft_story_points": {""},
+	}, sess)
+	postForm(t, app, "/scope/cancel-switch", nil, sess)
+	stayed := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(stayed, `name="story_points" value=""`) {
+		t.Fatalf("expected cleared draft_story_points preserved on continue editing:\n%s", stayed)
+	}
+}

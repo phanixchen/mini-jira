@@ -474,19 +474,26 @@ func executeSearch(ctx context.Context, p provider, entry session, sv searchView
 	return sv, 200, nil
 }
 
+func issueInputFromDetail(d *issueDetail) issueInput {
+	if d == nil {
+		return issueInput{}
+	}
+	return issueInput{
+		Summary:     d.Summary,
+		Description: d.Description,
+		Assignee:    d.AssigneeID,
+		Priority:    d.PriorityID,
+		StoryPoints: d.Points,
+	}
+}
+
 func populateDrawerEdit(ctx context.Context, p provider, entry session, curSite *site, curProj *project, dv *drawerView) {
 	if dv == nil || dv.Issue == nil {
 		return
 	}
 	dv.SiteID = curSite.ID
 	dv.ProjectID = curProj.ID
-	dv.Input = issueInput{
-		Summary:     dv.Issue.Summary,
-		Description: dv.Issue.Description,
-		Assignee:    dv.Issue.AssigneeID,
-		Priority:    dv.Issue.PriorityID,
-		StoryPoints: dv.Issue.Points,
-	}
+	dv.Input = issueInputFromDetail(dv.Issue)
 	if !slices.Contains(curSite.Scopes, jiraWriteScope) {
 		return
 	}
@@ -512,8 +519,24 @@ func populateDrawerEdit(ctx context.Context, p provider, entry session, curSite 
 			dv.StoryPointsFieldID = id
 		}
 	}
-	if dv.EditAssignee && curProj.Key != "" {
-		if users, err := p.assignableUsers(ctx, entry.token, curSite.ID, curProj.Key); err == nil {
+	if dv.EditAssignee {
+		if curProj.Key == "" {
+			dv.EditAssignee = false
+		} else if users, err := p.assignableUsers(ctx, entry.token, curSite.ID, curProj.Key); err != nil {
+			dv.EditAssignee = false
+		} else {
+			if dv.Issue.AssigneeID != "" {
+				found := false
+				for _, u := range users {
+					if u.AccountID == dv.Issue.AssigneeID {
+						found = true
+						break
+					}
+				}
+				if !found {
+					users = append([]assignableUser{{AccountID: dv.Issue.AssigneeID, DisplayName: dv.Issue.Assignee}}, users...)
+				}
+			}
 			dv.Assignees = users
 		}
 	}
@@ -1029,19 +1052,22 @@ func newApp(p provider, dataDir string) *fiber.App {
 			return renderHome(c, 400, entry, "請先選擇站台與專案。", nil)
 		}
 		issueKey := strings.TrimSpace(c.Params("key"))
-		if c.FormValue("site_id") != curSite.ID || c.FormValue("project_id") != curProj.ID {
-			dv := &drawerView{Error: "提交目標與目前選定的站台或專案不符，未送出變更。"}
+		renderDrawerOrHome := func(status int, dv *drawerView, homeMsg string) error {
 			if isDrawerRequest(c) {
-				return c.Status(400).Render("issue_drawer", dv)
+				return c.Status(status).Render("issue_drawer", dv)
 			}
-			return renderHome(c, 400, entry, dv.Error, loadCreateForm(c.Context(), p, entry, ""))
+			if dv != nil && dv.Issue != nil {
+				entry.drawer = dv
+			}
+			return renderHome(c, status, entry, homeMsg, loadCreateForm(c.Context(), p, entry, ""))
+		}
+		if c.FormValue("site_id") != curSite.ID || c.FormValue("project_id") != curProj.ID {
+			msg := "提交目標與目前選定的站台或專案不符，未送出變更。"
+			return renderDrawerOrHome(400, &drawerView{Error: msg}, msg)
 		}
 		if !slices.Contains(curSite.Scopes, jiraWriteScope) {
-			dv := &drawerView{Error: "目前站台未授權寫入權限（write:jira-work），無法修改 issue。"}
-			if isDrawerRequest(c) {
-				return c.Status(403).Render("issue_drawer", dv)
-			}
-			return renderHome(c, 403, entry, dv.Error, loadCreateForm(c.Context(), p, entry, ""))
+			msg := "目前站台未授權寫入權限（write:jira-work），無法修改 issue。"
+			return renderDrawerOrHome(403, &drawerView{Error: msg}, msg)
 		}
 		var dv *drawerView
 		if entry.drawer != nil && entry.drawer.Issue != nil && entry.drawer.Issue.Key == issueKey && entry.drawer.SiteID == curSite.ID && entry.drawer.ProjectID == curProj.ID {
@@ -1064,18 +1090,14 @@ func newApp(p provider, dataDir string) *fiber.App {
 					status = 403
 					msg = "此票不屬於目前選定的專案。"
 				}
-				dv = &drawerView{Error: msg}
-				if isDrawerRequest(c) {
-					return c.Status(status).Render("issue_drawer", dv)
-				}
-				return renderHome(c, status, entry, msg, loadCreateForm(c.Context(), p, entry, ""))
+				return renderDrawerOrHome(status, &drawerView{Error: msg}, msg)
 			}
 			dv = &drawerView{Issue: &detail}
 			populateDrawerEdit(c.Context(), p, entry, curSite, curProj, dv)
 		}
 		submitted := issueInput{
 			Summary:     c.FormValue("summary"),
-			Description: c.FormValue("description"),
+			Description: strings.ReplaceAll(c.FormValue("description"), "\r\n", "\n"),
 			Assignee:    c.FormValue("assignee"),
 			Priority:    c.FormValue("priority"),
 			StoryPoints: c.FormValue("story_points"),
@@ -1090,11 +1112,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			store.update(key, func(e *session) {
 				e.drawer = dv
 			})
-			if isDrawerRequest(c) {
-				return c.Status(status).Render("issue_drawer", dv)
-			}
-			entry.drawer = dv
-			return renderHome(c, status, entry, "", loadCreateForm(c.Context(), p, entry, ""))
+			return renderDrawerOrHome(status, dv, "")
 		}
 
 		changed := make(map[string]any)
@@ -1195,13 +1213,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 
 		dv.Issue = &nextIssue
-		dv.Input = issueInput{
-			Summary:     nextIssue.Summary,
-			Description: nextIssue.Description,
-			Assignee:    nextIssue.AssigneeID,
-			Priority:    nextIssue.PriorityID,
-			StoryPoints: nextIssue.Points,
-		}
+		dv.Input = issueInputFromDetail(dv.Issue)
 		dv.Dirty = false
 		dv.SavedMessage = "已儲存變更。"
 		updatedRows := updateSearchRowInPlace(entry.search.Rows, dv.Issue)
@@ -1211,10 +1223,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		})
 		entry.drawer = dv
 		entry.search.Rows = updatedRows
-		if isDrawerRequest(c) {
-			return c.Status(200).Render("issue_drawer", dv)
-		}
-		return renderHome(c, 200, entry, "", loadCreateForm(c.Context(), p, entry, ""))
+		return renderDrawerOrHome(200, dv, "")
 	})
 	app.Post("/drawer/close", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
@@ -1353,7 +1362,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		form.Input = issueInput{}
 		return renderHome(c, 200, entry, "", form)
 	})
-	guardUnsavedSwitch := func(c fiber.Ctx, key string, entry session, action, fieldName, targetID, targetLabel string) (bool, error) {
+	guardUnsavedSwitch := func(c fiber.Ctx, key string, entry session, target pendingSwitch) (bool, error) {
 		if entry.drawer == nil || entry.drawer.Issue == nil {
 			return false, nil
 		}
@@ -1362,22 +1371,23 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		copyDV := *entry.drawer
 		copyDV.Dirty = true
-		if v := c.FormValue("draft_summary"); v != "" {
-			copyDV.Input.Summary = v
+		args := c.Request().PostArgs()
+		if args.Has("draft_summary") {
+			copyDV.Input.Summary = c.FormValue("draft_summary")
 		}
-		if v := c.FormValue("draft_description"); v != "" {
-			copyDV.Input.Description = v
+		if args.Has("draft_description") {
+			copyDV.Input.Description = strings.ReplaceAll(c.FormValue("draft_description"), "\r\n", "\n")
 		}
-		if v := c.FormValue("draft_assignee"); v != "" {
-			copyDV.Input.Assignee = v
+		if args.Has("draft_assignee") {
+			copyDV.Input.Assignee = c.FormValue("draft_assignee")
 		}
-		if v := c.FormValue("draft_priority"); v != "" {
-			copyDV.Input.Priority = v
+		if args.Has("draft_priority") {
+			copyDV.Input.Priority = c.FormValue("draft_priority")
 		}
-		if v := c.FormValue("draft_story_points"); v != "" {
-			copyDV.Input.StoryPoints = v
+		if args.Has("draft_story_points") {
+			copyDV.Input.StoryPoints = c.FormValue("draft_story_points")
 		}
-		ps := &pendingSwitch{Action: action, FieldName: fieldName, TargetID: targetID, TargetLabel: targetLabel}
+		ps := &target
 		store.update(key, func(e *session) {
 			e.drawer = &copyDV
 			e.pendingSwitch = ps
@@ -1408,7 +1418,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		if targetSite == nil {
 			return c.Status(400).Render("home", homeData(entry, "無效的站台選擇。", nil))
 		}
-		if blocked, err := guardUnsavedSwitch(c, key, entry, "/scope/site", "site_id", siteID, targetSite.Name); blocked {
+		if blocked, err := guardUnsavedSwitch(c, key, entry, pendingSwitch{"/scope/site", "site_id", siteID, targetSite.Name}); blocked {
 			return err
 		}
 		sc, boardErr, err := restoreSiteScope(c.Context(), p, prefs, entry.accountID, entry.token, siteID)
@@ -1441,7 +1451,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		if targetProj == nil {
 			return c.Status(400).Render("home", homeData(entry, "無效的專案選擇。", nil))
 		}
-		if blocked, err := guardUnsavedSwitch(c, key, entry, "/scope/project", "project_id", projectID, targetProj.Name); blocked {
+		if blocked, err := guardUnsavedSwitch(c, key, entry, pendingSwitch{"/scope/project", "project_id", projectID, targetProj.Name}); blocked {
 			return err
 		}
 		boards, boardID, err := restoreProjectScope(c.Context(), p, prefs, entry.accountID, entry.token, entry.scope.siteID, projectID)
@@ -1473,7 +1483,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		if err != nil || boardID <= 0 || targetBoard == nil {
 			return c.Status(400).Render("home", homeData(entry, "無效的 Board 選擇。", nil))
 		}
-		if blocked, err := guardUnsavedSwitch(c, key, entry, "/scope/board", "board_id", strconv.Itoa(boardID), targetBoard.Name); blocked {
+		if blocked, err := guardUnsavedSwitch(c, key, entry, pendingSwitch{"/scope/board", "board_id", strconv.Itoa(boardID), targetBoard.Name}); blocked {
 			return err
 		}
 		if err := prefs.saveBoard(entry.accountID, entry.scope.siteID, entry.scope.projectID, boardID); err != nil {

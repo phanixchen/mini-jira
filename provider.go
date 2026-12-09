@@ -109,16 +109,7 @@ type editFieldMeta struct {
 	AllowedValues []json.RawMessage `json:"allowedValues"`
 }
 
-func (f editFieldMeta) options() []fieldOption {
-	var opts []fieldOption
-	for _, raw := range f.AllowedValues {
-		var opt fieldOption
-		if json.Unmarshal(raw, &opt) == nil && opt.ID != "" {
-			opts = append(opts, opt)
-		}
-	}
-	return opts
-}
+func (f editFieldMeta) options() []fieldOption { return parseFieldOptions(f.AllowedValues) }
 
 type issueDetailQuery struct {
 	siteID    string
@@ -165,16 +156,18 @@ type createFieldMeta struct {
 	AllowedValues []json.RawMessage `json:"allowedValues"`
 }
 
-func (f createFieldMeta) options() []fieldOption {
+func parseFieldOptions(raw []json.RawMessage) []fieldOption {
 	var opts []fieldOption
-	for _, raw := range f.AllowedValues {
+	for _, item := range raw {
 		var opt fieldOption
-		if json.Unmarshal(raw, &opt) == nil && opt.ID != "" {
+		if json.Unmarshal(item, &opt) == nil && opt.ID != "" {
 			opts = append(opts, opt)
 		}
 	}
 	return opts
 }
+
+func (f createFieldMeta) options() []fieldOption { return parseFieldOptions(f.AllowedValues) }
 
 type issueDraft struct {
 	ProjectID          string
