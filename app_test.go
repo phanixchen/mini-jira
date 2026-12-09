@@ -2441,3 +2441,201 @@ func TestTransitionBlocksScreenRequiredRejectionAndCrossScope(t *testing.T) {
 		t.Fatalf("expected 403 preserving To Do status without success banner, got %d:\n%s", rejResp.StatusCode, rejBody)
 	}
 }
+
+func TestScheduleMatchingAndNonMatchingIssuesToTargetSprint(t *testing.T) {
+	scheduled := map[string]bool{}
+	var addedToSprint51 []string
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			// Board Filter only includes ALP-1 and ALP-10 (NOT ALP-11)
+			issues := []map[string]any{
+				{"key": "ALP-1", "fields": map[string]any{"summary": "Initial Board Card", "status": map[string]any{"name": "To Do"}, "project": map[string]any{"id": "100"}}},
+			}
+			if scheduled["ALP-10"] {
+				issues = append(issues, map[string]any{"key": "ALP-10", "fields": map[string]any{"summary": "Matches Board Filter", "status": map[string]any{"name": "To Do"}, "project": map[string]any{"id": "100"}}})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total": len(issues), "issues": issues})
+		case "/ex/jira/site-a/rest/agile/1.0/sprint/51/issue":
+			if r.Method != "POST" {
+				http.Error(w, "method not allowed", 405)
+				return
+			}
+			var body struct {
+				Issues []string `json:"issues"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for _, k := range body.Issues {
+				scheduled[k] = true
+				addedToSprint51 = append(addedToSprint51, k)
+			}
+			w.WriteHeader(204)
+		case "/ex/jira/site-a/rest/api/3/search/jql":
+			fmt.Fprint(w, `{"isLast":true,"issues":[
+				{"key":"ALP-10","fields":{"summary":"Matches Board Filter","status":{"name":"To Do"},"project":{"id":"100"}}},
+				{"key":"ALP-11","fields":{"summary":"Outside Board Filter","status":{"name":"To Do"},"project":{"id":"100"}}}
+			]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-10":
+			fmt.Fprint(w, `{"key":"ALP-10","fields":{"summary":"Matches Board Filter","project":{"id":"100"},"status":{"name":"To Do"}}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-11":
+			fmt.Fprint(w, `{"key":"ALP-11","fields":{"summary":"Outside Board Filter","project":{"id":"100"},"status":{"name":"To Do"}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+	visit(t, app, "/", sess)
+	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"status = \"To Do\""}}, sess)
+
+	// Schedule both ALP-10 (matches board filter) and ALP-11 (does not match board filter) into Sprint 51
+	for _, key := range []string{"ALP-10", "ALP-11"} {
+		drawer := readBody(t, visit(t, app, "/issues/"+key, sess))
+		if !strings.Contains(drawer, "加入 Sprint：Sprint 51") {
+			t.Fatalf("%s: expected target sprint name on schedule button, got:\n%s", key, drawer)
+		}
+		resp := postForm(t, app, "/issues/"+key+"/sprint", url.Values{
+			"site_id":    {"site-a"},
+			"project_id": {"100"},
+			"sprint_id":  {"51"},
+		}, sess)
+		body := readBody(t, resp)
+		if resp.StatusCode != 200 || !strings.Contains(body, "已加入") || !strings.Contains(body, "Sprint 51") {
+			t.Fatalf("%s: expected schedule success with target Sprint 51, got %d:\n%s", key, resp.StatusCode, body)
+		}
+	}
+	if len(addedToSprint51) != 2 {
+		t.Fatalf("expected 2 issues added to Sprint 51, got %v", addedToSprint51)
+	}
+
+	// Returning to board keeps old cached view (only Initial Board Card inside board section)
+	postForm(t, app, "/drawer/close", nil, sess)
+	beforeReload := readBody(t, visit(t, app, "/", sess))
+	boardStart := strings.Index(beforeReload, `aria-label="Sprint 看板"`)
+	boardEnd := strings.Index(beforeReload[boardStart:], `</section>`)
+	boardHTMLBefore := beforeReload[boardStart : boardStart+boardEnd]
+	if !strings.Contains(boardHTMLBefore, "ALP-1") || strings.Contains(boardHTMLBefore, "ALP-10") || strings.Contains(boardHTMLBefore, "ALP-11") {
+		t.Fatalf("expected cached board view preserved before manual reload, got:\n%s", boardHTMLBefore)
+	}
+
+	// Manual reload shows ALP-10 (matches Board Filter) but NOT ALP-11 (outside Board Filter)
+	postForm(t, app, "/board/reload", nil, sess)
+	afterReload := readBody(t, visit(t, app, "/", sess))
+	boardStart = strings.Index(afterReload, `aria-label="Sprint 看板"`)
+	boardEnd = strings.Index(afterReload[boardStart:], `</section>`)
+	boardHTMLAfter := afterReload[boardStart : boardStart+boardEnd]
+	if !strings.Contains(boardHTMLAfter, "ALP-1") || !strings.Contains(boardHTMLAfter, "ALP-10") || strings.Contains(boardHTMLAfter, "ALP-11") {
+		t.Fatalf("expected only board-filter-matching ALP-10 visible after reload, got:\n%s", boardHTMLAfter)
+	}
+}
+
+func TestScheduleRequiresTargetSprintBlocksCrossScopeAndSurfacesFailure(t *testing.T) {
+	sprintsJSON := `{"isLast":true,"values":[]}`
+	sprintWrites := 0
+	rejectWrite := false
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]},{"id":"site-b","name":"Beta Site","url":"https://beta.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, sprintsJSON)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/52/issue":
+			fmt.Fprint(w, `{"total":0,"issues":[]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-10":
+			fmt.Fprint(w, `{"key":"ALP-10","fields":{"summary":"Candidate 10","project":{"id":"100"},"status":{"name":"To Do"}}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/OTH-9":
+			fmt.Fprint(w, `{"key":"OTH-9","fields":{"summary":"Other project","project":{"id":"200"},"status":{"name":"To Do"}}}`)
+		case "/ex/jira/site-a/rest/agile/1.0/sprint/51/issue", "/ex/jira/site-a/rest/agile/1.0/sprint/52/issue", "/ex/jira/site-b/rest/agile/1.0/sprint/52/issue":
+			sprintWrites++
+			if rejectWrite {
+				w.WriteHeader(403)
+				fmt.Fprint(w, `{"errorMessages":["Sprint permission denied"]}`)
+				return
+			}
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+	visit(t, app, "/", sess)
+
+	// 0 active sprints -> disabled in drawer, direct POST returns 400 with 0 Jira writes
+	d0 := readBody(t, visit(t, app, "/issues/ALP-10", sess))
+	if !strings.Contains(d0, "目前沒有進行中的 Sprint") || strings.Contains(d0, `action="/issues/ALP-10/sprint"`) {
+		t.Fatalf("expected disabled sprint schedule when 0 active sprints:\n%s", d0)
+	}
+	if resp := postForm(t, app, "/issues/ALP-10/sprint", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "sprint_id": {"51"}}, sess); resp.StatusCode != 400 {
+		t.Fatalf("expected 400 with 0 active sprints, got %d", resp.StatusCode)
+	}
+
+	// 2 active sprints before selection -> disabled in drawer, direct POST returns 400 with 0 Jira writes
+	sprintsJSON = `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"},{"id":52,"name":"Sprint 52","state":"active"}]}`
+	postForm(t, app, "/board/reload", nil, sess)
+	d2 := readBody(t, visit(t, app, "/issues/ALP-10", sess))
+	if !strings.Contains(d2, "請先在看板選擇目標 Sprint") || strings.Contains(d2, `action="/issues/ALP-10/sprint"`) {
+		t.Fatalf("expected disabled sprint schedule when 2 active sprints unselected:\n%s", d2)
+	}
+	if resp := postForm(t, app, "/issues/ALP-10/sprint", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "sprint_id": {"52"}}, sess); resp.StatusCode != 400 {
+		t.Fatalf("expected 400 when target sprint not yet chosen, got %d", resp.StatusCode)
+	}
+
+	// Select Sprint 52 on board -> cross-site, cross-project, cross-project-issue, and wrong sprint_id all blocked (0 writes)
+	postForm(t, app, "/board/sprint", url.Values{"sprint_id": {"52"}}, sess)
+	if resp := postForm(t, app, "/issues/ALP-10/sprint", url.Values{"site_id": {"site-b"}, "project_id": {"100"}, "sprint_id": {"52"}}, sess); resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for cross-site schedule, got %d", resp.StatusCode)
+	}
+	if resp := postForm(t, app, "/issues/ALP-10/sprint", url.Values{"site_id": {"site-a"}, "project_id": {"200"}, "sprint_id": {"52"}}, sess); resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for cross-project schedule, got %d", resp.StatusCode)
+	}
+	if resp := postForm(t, app, "/issues/OTH-9/sprint", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "sprint_id": {"52"}}, sess); resp.StatusCode != 403 {
+		t.Fatalf("expected 403 for cross-project issue schedule, got %d", resp.StatusCode)
+	}
+	if resp := postForm(t, app, "/issues/ALP-10/sprint", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "sprint_id": {"51"}}, sess); resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for mismatched sprint_id, got %d", resp.StatusCode)
+	}
+	if sprintWrites != 0 {
+		t.Fatalf("expected zero Jira sprint writes for blocked requests, got %d", sprintWrites)
+	}
+
+	// Jira 403 rejection shows error without success notice
+	rejectWrite = true
+	rejResp := postForm(t, app, "/issues/ALP-10/sprint", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "sprint_id": {"52"}}, sess)
+	rejBody := readBody(t, rejResp)
+	if rejResp.StatusCode != 403 || !strings.Contains(rejBody, "Sprint permission denied") || strings.Contains(rejBody, "已加入 Sprint") {
+		t.Fatalf("expected 403 error without success notice, got %d:\n%s", rejResp.StatusCode, rejBody)
+	}
+}

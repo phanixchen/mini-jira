@@ -16,7 +16,7 @@ import (
 
 const jiraScope = "read:jira-work"
 const jiraWriteScope = "write:jira-work"
-const oauthScope = "read:me read:jira-work read:jira-user write:jira-work read:project:jira read:board-scope:jira-software read:sprint:jira-software"
+const oauthScope = "read:me read:jira-work read:jira-user write:jira-work read:project:jira read:board-scope:jira-software read:sprint:jira-software write:sprint:jira-software"
 const searchBatchSize = 50
 
 type provider struct {
@@ -554,6 +554,13 @@ func (p provider) transitionIssue(ctx context.Context, token, siteID, issueKey, 
 	path := fmt.Sprintf("/rest/api/3/issue/%s/transitions", url.PathEscape(issueKey))
 	return p.postJiraJSON(ctx, token, siteID, path, map[string]any{
 		"transition": map[string]string{"id": transitionID},
+	}, nil)
+}
+
+func (p provider) addIssueToSprint(ctx context.Context, token, siteID string, sprintID int, issueKey string) error {
+	path := fmt.Sprintf("/rest/agile/1.0/sprint/%d/issue", sprintID)
+	return p.postJiraJSON(ctx, token, siteID, path, map[string]any{
+		"issues": []string{issueKey},
 	}, nil)
 }
 

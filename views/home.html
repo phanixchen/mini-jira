@@ -386,7 +386,7 @@
             .then(function (r) { if (r.ok) { drawer.innerHTML = ""; dirty = false; } });
           return;
         }
-        if (e.target.matches("form[data-edit-form], form[data-transition-form]")) {
+        if (e.target.matches("form[data-edit-form], form[data-transition-form], form[data-sprint-form]")) {
           e.preventDefault();
           var body = new URLSearchParams(new FormData(e.target));
           fetch(e.target.getAttribute("action"), { method: "POST", body: body, headers: { "X-Mini-Jira-Drawer": "1" } })
@@ -402,15 +402,19 @@
                     var sum = row.querySelector('[data-col="summary"]');
                     var st = row.querySelector('[data-col="status"]');
                     var asg = row.querySelector('[data-col="assignee"]');
+                    var sp = row.querySelector('[data-col="sprint"]');
                     if (sum) sum.textContent = inner.dataset.issueSummary || "";
                     if (st) st.textContent = inner.dataset.issueStatus || "";
                     if (asg) asg.textContent = inner.dataset.issueAssignee || "";
+                    if (sp) sp.textContent = inner.dataset.issueSprint || "";
                   }
                 }
               }
             })
             .catch(function () {
-              var errText = e.target.matches("form[data-transition-form]") ? "無法執行狀態轉換，請稍後再試。" : "無法儲存變更，請稍後再試。";
+              var errText = "無法儲存變更，請稍後再試。";
+              if (e.target.matches("form[data-transition-form]")) errText = "無法執行狀態轉換，請稍後再試。";
+              if (e.target.matches("form[data-sprint-form]")) errText = "無法加入 Sprint，請稍後再試。";
               var inner = drawer.querySelector(".drawer-inner");
               if (!inner) {
                 drawer.innerHTML = '<div class="drawer-inner"><p class="notice notice-err" role="alert">' + errText + '</p></div>';

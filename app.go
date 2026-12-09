@@ -52,10 +52,12 @@ type drawerView struct {
 	EditPriority       bool
 	EditStoryPoints    bool
 	StoryPointsFieldID string
-	Priorities         []fieldOption
-	Assignees          []assignableUser
-	Transitions        []issueTransition
-	Input              issueInput
+	Priorities             []fieldOption
+	Assignees              []assignableUser
+	Transitions            []issueTransition
+	TargetSprint           *sprint
+	ScheduleDisabledReason string
+	Input                  issueInput
 	Dirty              bool
 	SavedMessage       string
 	Error              string
@@ -500,6 +502,36 @@ func jiraWriteError(err error, prefix, fallback string) (int, string) {
 	return 502, fallback
 }
 
+func populateDrawerTargetSprint(entry session, curSite *site, dv *drawerView) {
+	if dv == nil || dv.Issue == nil {
+		return
+	}
+	dv.TargetSprint = nil
+	dv.ScheduleDisabledReason = ""
+	if curSite == nil || !slices.Contains(curSite.Scopes, jiraWriteScope) {
+		dv.ScheduleDisabledReason = "目前站台未授權寫入權限，無法加入 Sprint。"
+		return
+	}
+	if _, _, _, ok := entry.activeBoardScope(); !ok {
+		dv.ScheduleDisabledReason = "請先選擇 Board 後再排入 Sprint。"
+		return
+	}
+	if !entry.board.matches(entry.scope) {
+		dv.ScheduleDisabledReason = "尚未載入看板的進行中 Sprint。"
+		return
+	}
+	if len(entry.board.Sprints) == 0 {
+		dv.ScheduleDisabledReason = "目前沒有進行中的 Sprint，無法加入 Sprint。"
+		return
+	}
+	if sp := entry.board.currentSprint(); sp != nil {
+		copied := *sp
+		dv.TargetSprint = &copied
+		return
+	}
+	dv.ScheduleDisabledReason = "目前有多個進行中的 Sprint，請先在看板選擇目標 Sprint。"
+}
+
 func populateDrawerActions(ctx context.Context, p provider, entry session, curSite *site, curProj *project, dv *drawerView) {
 	if dv == nil || dv.Issue == nil {
 		return
@@ -507,6 +539,7 @@ func populateDrawerActions(ctx context.Context, p provider, entry session, curSi
 	dv.SiteID = curSite.ID
 	dv.ProjectID = curProj.ID
 	dv.Input = issueInputFromDetail(dv.Issue)
+	populateDrawerTargetSprint(entry, curSite, dv)
 	if !slices.Contains(curSite.Scopes, jiraWriteScope) {
 		return
 	}
@@ -587,6 +620,12 @@ func homeData(entry session, message string, createForm *createFormView) fiber.M
 		s := entry.search
 		search = &s
 	}
+	var drawer *drawerView
+	if entry.drawer != nil {
+		copied := *entry.drawer
+		populateDrawerTargetSprint(entry, entry.currentSite(), &copied)
+		drawer = &copied
+	}
 	return fiber.Map{
 		"Message":        message,
 		"SignedIn":       entry.token != "",
@@ -599,7 +638,7 @@ func homeData(entry session, message string, createForm *createFormView) fiber.M
 		"Board":          board,
 		"CurrentSprint":  currentSprint,
 		"Search":         search,
-		"Drawer":         entry.drawer,
+		"Drawer":         drawer,
 		"PendingSwitch":  entry.pendingSwitch,
 		"CreateForm":     createForm,
 	}
@@ -1280,6 +1319,35 @@ func newApp(p provider, dataDir string) *fiber.App {
 				dv.Transitions = nil
 			}
 			dv.SavedMessage = "已轉換狀態為 " + nextStatus + "。"
+			updatedRows := updateSearchRowInPlace(entry.search.Rows, dv.Issue)
+			store.update(key, func(e *session) {
+				e.drawer = dv
+				e.search.Rows = updatedRows
+			})
+			entry.drawer = dv
+			entry.search.Rows = updatedRows
+			return renderDrawerOrHome(200, dv, "")
+		})
+	})
+	app.Post("/issues/:key/sprint", func(c fiber.Ctx) error {
+		return withDrawerWrite(c, "排程", func(key string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error) error {
+			populateDrawerTargetSprint(entry, curSite, dv)
+			if dv.TargetSprint == nil {
+				dv.Error = dv.ScheduleDisabledReason
+				return renderDrawerOrHome(400, dv, "")
+			}
+			sprintID, err := strconv.Atoi(strings.TrimSpace(c.FormValue("sprint_id")))
+			if err != nil || sprintID != dv.TargetSprint.ID {
+				dv.Error = "目標 Sprint 與目前看板選定不符，未送出排程。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			if err := p.addIssueToSprint(c.Context(), entry.token, curSite.ID, dv.TargetSprint.ID, dv.Issue.Key); err != nil {
+				status, msg := jiraWriteError(err, "加入 Sprint 失敗：", "無法連線至 Jira 執行排程。")
+				dv.Error = msg
+				return renderDrawerOrHome(status, dv, "")
+			}
+			dv.Issue.Sprint = dv.TargetSprint.Name
+			dv.SavedMessage = "已加入 Sprint：" + dv.TargetSprint.Name + "。"
 			updatedRows := updateSearchRowInPlace(entry.search.Rows, dv.Issue)
 			store.update(key, func(e *session) {
 				e.drawer = dv
