@@ -16,7 +16,7 @@ import (
 
 const jiraScope = "read:jira-work"
 const jiraWriteScope = "write:jira-work"
-const oauthScope = "read:me read:jira-work read:jira-user write:jira-work read:project:jira read:board-scope:jira-software"
+const oauthScope = "read:me read:jira-work read:jira-user write:jira-work read:project:jira read:board-scope:jira-software read:sprint:jira-software"
 
 type provider struct {
 	clientID, secret       string
@@ -42,6 +42,21 @@ type board struct {
 	ID   int    `json:"id"`
 	Name string `json:"name"`
 	Type string `json:"type"`
+}
+
+type sprint struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+type boardCard struct {
+	Key      string
+	Summary  string
+	Status   string
+	Assignee string
+	Points   string
+	URL      string
 }
 
 type issueType struct {
@@ -210,6 +225,101 @@ func (p provider) boards(ctx context.Context, token, siteID, projectID string) (
 		return nil, err
 	}
 	return slices.DeleteFunc(raw, func(b board) bool { return b.ID <= 0 || !strings.EqualFold(b.Type, "scrum") }), nil
+}
+
+func (p provider) activeSprints(ctx context.Context, token, siteID string, boardID int) ([]sprint, error) {
+	base := strings.TrimRight(p.jiraBaseURL, "/")
+	raw, err := fetchPages[sprint](ctx, p, token, func(startAt int) string {
+		q := url.Values{
+			"state":   {"active"},
+			"startAt": {strconv.Itoa(startAt)},
+		}
+		return fmt.Sprintf("%s/%s/rest/agile/1.0/board/%d/sprint?%s", base, url.PathEscape(siteID), boardID, q.Encode())
+	})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(raw, func(s sprint) bool { return s.ID <= 0 || !strings.EqualFold(s.State, "active") }), nil
+}
+
+func (p provider) boardEstimationField(ctx context.Context, token, siteID string, boardID int) string {
+	var cfg struct {
+		Estimation struct {
+			Field struct {
+				FieldID string `json:"fieldId"`
+			} `json:"field"`
+		} `json:"estimation"`
+	}
+	path := fmt.Sprintf("/rest/agile/1.0/board/%d/configuration", boardID)
+	if err := p.getJiraJSON(ctx, token, siteID, path, &cfg); err == nil && cfg.Estimation.Field.FieldID != "" {
+		return cfg.Estimation.Field.FieldID
+	}
+	return "customfield_10016"
+}
+
+func (p provider) sprintBoardCards(ctx context.Context, token, siteID, siteURL, projectID string, boardID, sprintID int) ([]boardCard, error) {
+	pointsField := p.boardEstimationField(ctx, token, siteID, boardID)
+	var cards []boardCard
+	startAt := 0
+	for {
+		q := url.Values{
+			"jql":     {"project = " + projectID},
+			"startAt": {strconv.Itoa(startAt)},
+		}
+		path := fmt.Sprintf("/rest/agile/1.0/board/%d/sprint/%d/issue?%s", boardID, sprintID, q.Encode())
+		var page struct {
+			Total  int `json:"total"`
+			Issues []struct {
+				Key    string         `json:"key"`
+				Fields map[string]any `json:"fields"`
+			} `json:"issues"`
+		}
+		if err := p.getJiraJSON(ctx, token, siteID, path, &page); err != nil {
+			return nil, err
+		}
+		for _, issue := range page.Issues {
+			if issue.Key == "" {
+				continue
+			}
+			if proj, ok := issue.Fields["project"].(map[string]any); ok {
+				if id, ok := proj["id"].(string); ok && id != "" && id != projectID {
+					continue
+				}
+			}
+			summary, _ := issue.Fields["summary"].(string)
+			status := "未分類"
+			if st, ok := issue.Fields["status"].(map[string]any); ok {
+				if name, ok := st["name"].(string); ok && name != "" {
+					status = name
+				}
+			}
+			assignee := "未指派"
+			if asg, ok := issue.Fields["assignee"].(map[string]any); ok {
+				if name, ok := asg["displayName"].(string); ok && name != "" {
+					assignee = name
+				}
+			}
+			points := ""
+			if rawPts, ok := issue.Fields[pointsField]; ok {
+				if num, ok := rawPts.(float64); ok {
+					points = strconv.FormatFloat(num, 'f', -1, 64)
+				}
+			}
+			cards = append(cards, boardCard{
+				Key:      issue.Key,
+				Summary:  summary,
+				Status:   status,
+				Assignee: assignee,
+				Points:   points,
+				URL:      jiraURL(siteURL, "/browse/"+url.PathEscape(issue.Key)),
+			})
+		}
+		startAt += len(page.Issues)
+		if len(page.Issues) == 0 || page.Total == 0 || startAt >= page.Total {
+			break
+		}
+	}
+	return cards, nil
 }
 
 func (p provider) readJSON(req *http.Request, out any) error {

@@ -891,3 +891,165 @@ func TestCreateFormHandlesReadOnlySitePaginatedMetaAndRequiredFields(t *testing.
 		t.Fatalf("expected 400 without Jira write when required priority missing, got status %d writes %d", resp.StatusCode, writeCalls)
 	}
 }
+
+func TestSprintBoardZeroOneTwoActiveSprintsAndProjectFilter(t *testing.T) {
+	sprintsJSON := `{"isLast":true,"values":[]}`
+	var lastIssueJQL string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			if r.URL.Query().Get("state") != "active" {
+				http.Error(w, "expected state=active", 400)
+				return
+			}
+			fmt.Fprint(w, sprintsJSON)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/configuration":
+			fmt.Fprint(w, `{"estimation":{"type":"field","field":{"fieldId":"customfield_10020","displayName":"Story Points"}}}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			lastIssueJQL = r.URL.Query().Get("jql")
+			fmt.Fprint(w, `{"total":2,"issues":[
+				{"key":"ALP-1","fields":{"summary":"Build board","status":{"name":"In Progress"},"assignee":{"displayName":"Alice"},"project":{"id":"100"},"customfield_10020":3}},
+				{"key":"OTH-9","fields":{"summary":"Other project card","status":{"name":"In Progress"},"assignee":{"displayName":"Bob"},"project":{"id":"200"},"customfield_10020":5}}
+			]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/52/issue":
+			lastIssueJQL = r.URL.Query().Get("jql")
+			fmt.Fprint(w, `{"total":1,"issues":[
+				{"key":"ALP-2","fields":{"summary":"Second sprint card","status":{"name":"To Do"},"project":{"id":"100"},"customfield_10020":8}}
+			]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// 0 active sprints -> empty state
+	body := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "目前沒有進行中的 Sprint") {
+		t.Fatalf("expected empty active sprint state, got:\n%s", body)
+	}
+
+	// 1 active sprint -> auto-selected, shows sprint name, status column, card fields, Jira link, and filters out cross-project card
+	sprintsJSON = `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`
+	postForm(t, app, "/board/reload", nil, sess)
+	body = readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "Sprint 51") || !strings.Contains(body, "In Progress") || !strings.Contains(body, "ALP-1") || !strings.Contains(body, "Build board") || !strings.Contains(body, "Alice") || !strings.Contains(body, "3") || !strings.Contains(body, `href="https://alpha.atlassian.net/browse/ALP-1"`) {
+		t.Fatalf("expected auto-selected Sprint 51 card with details, got:\n%s", body)
+	}
+	if strings.Contains(body, "OTH-9") || strings.Contains(body, "Other project card") {
+		t.Fatalf("cross-project issue must be filtered out, got:\n%s", body)
+	}
+	if !strings.Contains(lastIssueJQL, "project = 100") {
+		t.Fatalf("expected project JQL filter on board sprint issues, got %q", lastIssueJQL)
+	}
+
+	// 2 active sprints -> requires manual selection, then shows chosen sprint's cards
+	sprintsJSON = `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"},{"id":52,"name":"Sprint 52","state":"active"}]}`
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+	body = readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "請選擇目標 Sprint") || !strings.Contains(body, "Sprint 51") || !strings.Contains(body, "Sprint 52") || strings.Contains(body, "ALP-1") {
+		t.Fatalf("expected manual sprint selector for 2 active sprints, got:\n%s", body)
+	}
+
+	resp := postForm(t, app, "/board/sprint", url.Values{"sprint_id": {"52"}}, sess)
+	if resp.StatusCode/100 != 3 || resp.Header.Get("Location") != "/" {
+		t.Fatalf("select sprint: status %d loc %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	body = readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "Sprint 52") || !strings.Contains(body, "To Do") || !strings.Contains(body, "ALP-2") || !strings.Contains(body, "Second sprint card") || !strings.Contains(body, "8") {
+		t.Fatalf("expected Sprint 52 cards after manual selection, got:\n%s", body)
+	}
+}
+
+func TestSprintBoardCachesViewUntilManualReloadAndClearsOnScopeSwitch(t *testing.T) {
+	board10FetchCount := 0
+	board10CardSummary := "Initial card title"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"},{"id":"200","key":"BET","name":"Beta Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			if r.URL.Query().Get("projectKeyOrId") == "100" {
+				fmt.Fprint(w, `{"values":[{"id":10,"name":"Board 10","type":"scrum"},{"id":11,"name":"Board 11","type":"scrum"}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"values":[{"id":20,"name":"Board 20","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 10A","state":"active"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			board10FetchCount++
+			fmt.Fprintf(w, `{"total":1,"issues":[{"key":"ALP-1","fields":{"summary":%q,"status":{"name":"To Do"},"project":{"id":"100"}}}]}`, board10CardSummary)
+		case "/ex/jira/site-a/rest/agile/1.0/board/11/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":61,"name":"Sprint 11A","state":"active"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/11/sprint/61/issue":
+			fmt.Fprint(w, `{"total":1,"issues":[{"key":"ALP-9","fields":{"summary":"Board 11 card","status":{"name":"Done"},"project":{"id":"100"}}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// Initial load fetches once
+	body := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "Initial card title") || board10FetchCount != 1 {
+		t.Fatalf("expected initial card loaded once, count=%d:\n%s", board10FetchCount, body)
+	}
+
+	// Upstream changes, but revisiting / keeps cached board without re-fetching Jira
+	board10CardSummary = "Updated card title"
+	body = readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "Initial card title") || strings.Contains(body, "Updated card title") || board10FetchCount != 1 {
+		t.Fatalf("expected cached board on revisit without Jira fetch, count=%d:\n%s", board10FetchCount, body)
+	}
+
+	// Manual reload fetches latest data from Jira
+	resp := postForm(t, app, "/board/reload", nil, sess)
+	if resp.StatusCode/100 != 3 || resp.Header.Get("Location") != "/" {
+		t.Fatalf("reload board: status %d loc %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	body = readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "Updated card title") || board10FetchCount != 2 {
+		t.Fatalf("expected updated card after manual reload, count=%d:\n%s", board10FetchCount, body)
+	}
+
+	// Switching board clears old cards and loads new board's sprint
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"11"}}, sess)
+	body = readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "Sprint 11A") || !strings.Contains(body, "Board 11 card") || strings.Contains(body, "Updated card title") {
+		t.Fatalf("expected Board 11 sprint cards after switching board, got:\n%s", body)
+	}
+
+	// Switching to project without saved board hides old board cards
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"200"}}, sess)
+	body = readBody(t, visit(t, app, "/", sess))
+	if strings.Contains(body, "Board 11 card") || !strings.Contains(body, "尚未選擇 Board") {
+		t.Fatalf("expected board cleared when switching to project without board, got:\n%s", body)
+	}
+}
