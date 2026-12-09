@@ -88,12 +88,36 @@ type issueDetail struct {
 	Summary       string
 	Status        string
 	Assignee      string
+	AssigneeID    string
 	Priority      string
+	PriorityID    string
 	Points        string
+	PointsFieldID string
 	Sprint        string
 	Description   string
 	HasRichFormat bool
 	URL           string
+}
+
+type editFieldMeta struct {
+	Name   string `json:"name"`
+	Schema struct {
+		Type   string `json:"type"`
+		System string `json:"system"`
+		Custom string `json:"custom"`
+	} `json:"schema"`
+	AllowedValues []json.RawMessage `json:"allowedValues"`
+}
+
+func (f editFieldMeta) options() []fieldOption {
+	var opts []fieldOption
+	for _, raw := range f.AllowedValues {
+		var opt fieldOption
+		if json.Unmarshal(raw, &opt) == nil && opt.ID != "" {
+			opts = append(opts, opt)
+		}
+	}
+	return opts
 }
 
 type issueDetailQuery struct {
@@ -425,6 +449,46 @@ func (p provider) getJiraJSON(ctx context.Context, token, siteID, path string, o
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	return p.readJSON(req, out)
+}
+
+func (p provider) putJiraJSON(ctx context.Context, token, siteID, path string, body any) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	u := fmt.Sprintf("%s/%s%s", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), path)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return parseJiraError(resp)
+	}
+	return nil
+}
+
+func (p provider) editFields(ctx context.Context, token, siteID, issueKey string) (map[string]editFieldMeta, error) {
+	var res struct {
+		Fields map[string]editFieldMeta `json:"fields"`
+	}
+	path := fmt.Sprintf("/rest/api/3/issue/%s/editmeta", url.PathEscape(issueKey))
+	if err := p.getJiraJSON(ctx, token, siteID, path, &res); err != nil {
+		return nil, err
+	}
+	return res.Fields, nil
+}
+
+func (p provider) updateIssue(ctx context.Context, token, siteID, issueKey string, fields map[string]any) error {
+	path := fmt.Sprintf("/rest/api/3/issue/%s", url.PathEscape(issueKey))
+	return p.putJiraJSON(ctx, token, siteID, path, map[string]any{"fields": fields})
 }
 
 func (p provider) postJiraJSON(ctx context.Context, token, siteID, path string, body, out any) error {
@@ -860,8 +924,11 @@ func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQu
 		Summary:       base.Summary,
 		Status:        base.Status,
 		Assignee:      base.Assignee,
+		AssigneeID:    nestedString(res.Fields, "assignee", "accountId"),
 		Priority:      priority,
+		PriorityID:    nestedString(res.Fields, "priority", "id"),
 		Points:        points,
+		PointsFieldID: pointsField,
 		Sprint:        base.Sprint,
 		Description:   desc,
 		HasRichFormat: rich,

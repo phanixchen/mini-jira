@@ -42,20 +42,42 @@ type scope struct {
 }
 
 type drawerView struct {
-	Issue *issueDetail
-	Error string
+	SiteID             string
+	ProjectID          string
+	Issue              *issueDetail
+	CanEdit            bool
+	EditSummary        bool
+	EditDescription    bool
+	EditAssignee       bool
+	EditPriority       bool
+	EditStoryPoints    bool
+	StoryPointsFieldID string
+	Priorities         []fieldOption
+	Assignees          []assignableUser
+	Input              issueInput
+	Dirty              bool
+	SavedMessage       string
+	Error              string
+}
+
+type pendingSwitch struct {
+	Action      string
+	FieldName   string
+	TargetID    string
+	TargetLabel string
 }
 
 type session struct {
-	state     string
-	accountID string
-	token     string
-	sites     []site
-	scope     scope
-	board     boardView
-	search    searchView
-	drawer    *drawerView
-	expires   time.Time
+	state         string
+	accountID     string
+	token         string
+	sites         []site
+	scope         scope
+	board         boardView
+	search        searchView
+	drawer        *drawerView
+	pendingSwitch *pendingSwitch
+	expires       time.Time
 }
 
 type sessions struct {
@@ -102,6 +124,7 @@ func (e *session) clearViews() {
 	e.board = boardView{}
 	e.search = searchView{}
 	e.drawer = nil
+	e.pendingSwitch = nil
 }
 
 func (e session) activeBoardScope() (*site, *project, *board, bool) {
@@ -451,6 +474,69 @@ func executeSearch(ctx context.Context, p provider, entry session, sv searchView
 	return sv, 200, nil
 }
 
+func populateDrawerEdit(ctx context.Context, p provider, entry session, curSite *site, curProj *project, dv *drawerView) {
+	if dv == nil || dv.Issue == nil {
+		return
+	}
+	dv.SiteID = curSite.ID
+	dv.ProjectID = curProj.ID
+	dv.Input = issueInput{
+		Summary:     dv.Issue.Summary,
+		Description: dv.Issue.Description,
+		Assignee:    dv.Issue.AssigneeID,
+		Priority:    dv.Issue.PriorityID,
+		StoryPoints: dv.Issue.Points,
+	}
+	if !slices.Contains(curSite.Scopes, jiraWriteScope) {
+		return
+	}
+	meta, err := p.editFields(ctx, entry.token, curSite.ID, dv.Issue.Key)
+	if err != nil || len(meta) == 0 {
+		return
+	}
+	for id, f := range meta {
+		switch {
+		case id == "summary" || f.Schema.System == "summary":
+			dv.EditSummary = true
+		case id == "description" || f.Schema.System == "description":
+			if !dv.Issue.HasRichFormat {
+				dv.EditDescription = true
+			}
+		case id == "assignee" || f.Schema.System == "assignee":
+			dv.EditAssignee = true
+		case id == "priority" || f.Schema.System == "priority":
+			dv.EditPriority = true
+			dv.Priorities = f.options()
+		case f.Schema.Type == "number" && (strings.EqualFold(f.Name, "Story Points") || strings.EqualFold(f.Name, "Story point estimate") || id == dv.Issue.PointsFieldID):
+			dv.EditStoryPoints = true
+			dv.StoryPointsFieldID = id
+		}
+	}
+	if dv.EditAssignee && curProj.Key != "" {
+		if users, err := p.assignableUsers(ctx, entry.token, curSite.ID, curProj.Key); err == nil {
+			dv.Assignees = users
+		}
+	}
+	dv.CanEdit = dv.EditSummary || dv.EditDescription || dv.EditAssignee || dv.EditPriority || dv.EditStoryPoints
+}
+
+func updateSearchRowInPlace(rows []searchRow, detail *issueDetail) []searchRow {
+	if detail == nil || len(rows) == 0 {
+		return rows
+	}
+	updated := append([]searchRow(nil), rows...)
+	for i := range updated {
+		if updated[i].Key == detail.Key {
+			updated[i].Summary = detail.Summary
+			updated[i].Status = detail.Status
+			updated[i].Assignee = detail.Assignee
+			updated[i].Sprint = detail.Sprint
+			break
+		}
+	}
+	return updated
+}
+
 func homeData(entry session, message string, createForm *createFormView) fiber.Map {
 	var board *boardView
 	var currentSprint *sprint
@@ -475,6 +561,7 @@ func homeData(entry session, message string, createForm *createFormView) fiber.M
 		"CurrentSprint":  currentSprint,
 		"Search":         search,
 		"Drawer":         entry.drawer,
+		"PendingSwitch":  entry.pendingSwitch,
 		"CreateForm":     createForm,
 	}
 }
@@ -913,6 +1000,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			})
 		} else {
 			dv = &drawerView{Issue: &detail}
+			populateDrawerEdit(c.Context(), p, entry, curSite, curProj, dv)
 			store.update(key, func(e *session) {
 				e.drawer = dv
 			})
@@ -922,6 +1010,211 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		entry.drawer = dv
 		return renderHome(c, status, entry, "", loadCreateForm(c.Context(), p, entry, ""))
+	})
+	app.Post("/issues/:key/edit", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			if isDrawerRequest(c) {
+				return c.Status(401).Render("issue_drawer", &drawerView{Error: "登入已過期，請重新整理並登入。"})
+			}
+			return c.Redirect().To("/")
+		}
+		curSite := entry.currentSite()
+		curProj := entry.currentProject()
+		if curSite == nil || curProj == nil {
+			if isDrawerRequest(c) {
+				return c.Status(400).Render("issue_drawer", &drawerView{Error: "請先選擇站台與專案。"})
+			}
+			return renderHome(c, 400, entry, "請先選擇站台與專案。", nil)
+		}
+		issueKey := strings.TrimSpace(c.Params("key"))
+		if c.FormValue("site_id") != curSite.ID || c.FormValue("project_id") != curProj.ID {
+			dv := &drawerView{Error: "提交目標與目前選定的站台或專案不符，未送出變更。"}
+			if isDrawerRequest(c) {
+				return c.Status(400).Render("issue_drawer", dv)
+			}
+			return renderHome(c, 400, entry, dv.Error, loadCreateForm(c.Context(), p, entry, ""))
+		}
+		if !slices.Contains(curSite.Scopes, jiraWriteScope) {
+			dv := &drawerView{Error: "目前站台未授權寫入權限（write:jira-work），無法修改 issue。"}
+			if isDrawerRequest(c) {
+				return c.Status(403).Render("issue_drawer", dv)
+			}
+			return renderHome(c, 403, entry, dv.Error, loadCreateForm(c.Context(), p, entry, ""))
+		}
+		var dv *drawerView
+		if entry.drawer != nil && entry.drawer.Issue != nil && entry.drawer.Issue.Key == issueKey && entry.drawer.SiteID == curSite.ID && entry.drawer.ProjectID == curProj.ID {
+			copyDV := *entry.drawer
+			copyIssue := *entry.drawer.Issue
+			copyDV.Issue = &copyIssue
+			dv = &copyDV
+		} else {
+			detail, err := p.issueDetail(c.Context(), entry.token, issueDetailQuery{
+				siteID:    curSite.ID,
+				siteURL:   curSite.URL,
+				projectID: curProj.ID,
+				boardID:   entry.scope.boardID,
+				issueKey:  issueKey,
+			})
+			if err != nil {
+				status := 502
+				msg := "無法讀取票券內容。"
+				if errors.Is(err, errCrossProjectIssue) {
+					status = 403
+					msg = "此票不屬於目前選定的專案。"
+				}
+				dv = &drawerView{Error: msg}
+				if isDrawerRequest(c) {
+					return c.Status(status).Render("issue_drawer", dv)
+				}
+				return renderHome(c, status, entry, msg, loadCreateForm(c.Context(), p, entry, ""))
+			}
+			dv = &drawerView{Issue: &detail}
+			populateDrawerEdit(c.Context(), p, entry, curSite, curProj, dv)
+		}
+		submitted := issueInput{
+			Summary:     c.FormValue("summary"),
+			Description: c.FormValue("description"),
+			Assignee:    c.FormValue("assignee"),
+			Priority:    c.FormValue("priority"),
+			StoryPoints: c.FormValue("story_points"),
+		}
+		dv.Input = submitted
+		dv.SavedMessage = ""
+		dv.Error = ""
+
+		renderEditErr := func(status int, msg string) error {
+			dv.Error = msg
+			dv.Dirty = true
+			store.update(key, func(e *session) {
+				e.drawer = dv
+			})
+			if isDrawerRequest(c) {
+				return c.Status(status).Render("issue_drawer", dv)
+			}
+			entry.drawer = dv
+			return renderHome(c, status, entry, "", loadCreateForm(c.Context(), p, entry, ""))
+		}
+
+		changed := make(map[string]any)
+		nextIssue := *dv.Issue
+		if dv.EditSummary {
+			s := strings.TrimSpace(submitted.Summary)
+			if s == "" {
+				return renderEditErr(400, "標題不可為空。")
+			}
+			if s != dv.Issue.Summary {
+				changed["summary"] = s
+				nextIssue.Summary = s
+			}
+		}
+		if dv.EditDescription && !dv.Issue.HasRichFormat {
+			if submitted.Description != dv.Issue.Description {
+				if strings.TrimSpace(submitted.Description) == "" {
+					changed["description"] = nil
+					nextIssue.Description = ""
+				} else {
+					changed["description"] = plainTextToADF(submitted.Description)
+					nextIssue.Description = submitted.Description
+				}
+			}
+		}
+		if dv.EditAssignee {
+			asg := strings.TrimSpace(submitted.Assignee)
+			if asg != dv.Issue.AssigneeID {
+				if asg == "" {
+					changed["assignee"] = nil
+					nextIssue.AssigneeID = ""
+					nextIssue.Assignee = "未指派"
+				} else {
+					changed["assignee"] = map[string]string{"accountId": asg}
+					nextIssue.AssigneeID = asg
+					nextIssue.Assignee = asg
+					for _, u := range dv.Assignees {
+						if u.AccountID == asg {
+							nextIssue.Assignee = u.DisplayName
+							break
+						}
+					}
+				}
+			}
+		}
+		if dv.EditPriority {
+			pri := strings.TrimSpace(submitted.Priority)
+			if pri != "" && pri != dv.Issue.PriorityID {
+				priName := pri
+				if len(dv.Priorities) > 0 {
+					valid := false
+					for _, opt := range dv.Priorities {
+						if opt.ID == pri {
+							valid = true
+							priName = opt.Name
+							break
+						}
+					}
+					if !valid {
+						return renderEditErr(400, "無效的優先級選擇。")
+					}
+				}
+				changed["priority"] = map[string]string{"id": pri}
+				nextIssue.PriorityID = pri
+				nextIssue.Priority = priName
+			}
+		}
+		if dv.EditStoryPoints {
+			rawPts := strings.TrimSpace(submitted.StoryPoints)
+			if rawPts != dv.Issue.Points {
+				if rawPts == "" {
+					changed[dv.StoryPointsFieldID] = nil
+					nextIssue.Points = ""
+				} else {
+					pts, err := strconv.ParseFloat(rawPts, 64)
+					if err != nil {
+						return renderEditErr(400, "點數必須為數字。")
+					}
+					changed[dv.StoryPointsFieldID] = pts
+					nextIssue.Points = strconv.FormatFloat(pts, 'f', -1, 64)
+				}
+			}
+		}
+
+		if len(changed) > 0 {
+			if err := p.updateIssue(c.Context(), entry.token, curSite.ID, issueKey, changed); err != nil {
+				status := 502
+				msg := "無法連線至 Jira 儲存變更。"
+				var je jiraError
+				if errors.As(err, &je) {
+					if je.StatusCode == 400 || je.StatusCode == 403 {
+						status = je.StatusCode
+					}
+					msg = "儲存失敗：" + je.Message
+				}
+				return renderEditErr(status, msg)
+			}
+		}
+
+		dv.Issue = &nextIssue
+		dv.Input = issueInput{
+			Summary:     nextIssue.Summary,
+			Description: nextIssue.Description,
+			Assignee:    nextIssue.AssigneeID,
+			Priority:    nextIssue.PriorityID,
+			StoryPoints: nextIssue.Points,
+		}
+		dv.Dirty = false
+		dv.SavedMessage = "已儲存變更。"
+		updatedRows := updateSearchRowInPlace(entry.search.Rows, dv.Issue)
+		store.update(key, func(e *session) {
+			e.drawer = dv
+			e.search.Rows = updatedRows
+		})
+		entry.drawer = dv
+		entry.search.Rows = updatedRows
+		if isDrawerRequest(c) {
+			return c.Status(200).Render("issue_drawer", dv)
+		}
+		return renderHome(c, 200, entry, "", loadCreateForm(c.Context(), p, entry, ""))
 	})
 	app.Post("/drawer/close", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
@@ -1060,6 +1353,50 @@ func newApp(p provider, dataDir string) *fiber.App {
 		form.Input = issueInput{}
 		return renderHome(c, 200, entry, "", form)
 	})
+	guardUnsavedSwitch := func(c fiber.Ctx, key string, entry session, action, fieldName, targetID, targetLabel string) (bool, error) {
+		if entry.drawer == nil || entry.drawer.Issue == nil {
+			return false, nil
+		}
+		if (!entry.drawer.Dirty && c.FormValue("dirty") != "1") || c.FormValue("discard_draft") == "1" {
+			return false, nil
+		}
+		copyDV := *entry.drawer
+		copyDV.Dirty = true
+		if v := c.FormValue("draft_summary"); v != "" {
+			copyDV.Input.Summary = v
+		}
+		if v := c.FormValue("draft_description"); v != "" {
+			copyDV.Input.Description = v
+		}
+		if v := c.FormValue("draft_assignee"); v != "" {
+			copyDV.Input.Assignee = v
+		}
+		if v := c.FormValue("draft_priority"); v != "" {
+			copyDV.Input.Priority = v
+		}
+		if v := c.FormValue("draft_story_points"); v != "" {
+			copyDV.Input.StoryPoints = v
+		}
+		ps := &pendingSwitch{Action: action, FieldName: fieldName, TargetID: targetID, TargetLabel: targetLabel}
+		store.update(key, func(e *session) {
+			e.drawer = &copyDV
+			e.pendingSwitch = ps
+		})
+		entry.drawer = &copyDV
+		entry.pendingSwitch = ps
+		return true, renderHome(c, 409, entry, "", loadCreateForm(c.Context(), p, entry, ""))
+	}
+	app.Post("/scope/cancel-switch", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			return c.Redirect().To("/")
+		}
+		store.update(key, func(e *session) {
+			e.pendingSwitch = nil
+		})
+		return c.Redirect().To("/")
+	})
 	app.Post("/scope/site", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
 		entry := store.current(key)
@@ -1067,8 +1404,12 @@ func newApp(p provider, dataDir string) *fiber.App {
 			return c.Redirect().To("/")
 		}
 		siteID := c.FormValue("site_id")
-		if findSite(entry.sites, siteID) == nil {
+		targetSite := findSite(entry.sites, siteID)
+		if targetSite == nil {
 			return c.Status(400).Render("home", homeData(entry, "無效的站台選擇。", nil))
+		}
+		if blocked, err := guardUnsavedSwitch(c, key, entry, "/scope/site", "site_id", siteID, targetSite.Name); blocked {
+			return err
 		}
 		sc, boardErr, err := restoreSiteScope(c.Context(), p, prefs, entry.accountID, entry.token, siteID)
 		if err != nil {
@@ -1096,8 +1437,12 @@ func newApp(p provider, dataDir string) *fiber.App {
 			return c.Status(400).Render("home", homeData(entry, "請先選擇站台。", nil))
 		}
 		projectID := c.FormValue("project_id")
-		if findProject(entry.scope.projects, projectID) == nil {
+		targetProj := findProject(entry.scope.projects, projectID)
+		if targetProj == nil {
 			return c.Status(400).Render("home", homeData(entry, "無效的專案選擇。", nil))
+		}
+		if blocked, err := guardUnsavedSwitch(c, key, entry, "/scope/project", "project_id", projectID, targetProj.Name); blocked {
+			return err
 		}
 		boards, boardID, err := restoreProjectScope(c.Context(), p, prefs, entry.accountID, entry.token, entry.scope.siteID, projectID)
 		if err != nil {
@@ -1124,8 +1469,12 @@ func newApp(p provider, dataDir string) *fiber.App {
 			return c.Status(400).Render("home", homeData(entry, "請先選擇專案。", nil))
 		}
 		boardID, err := strconv.Atoi(c.FormValue("board_id"))
-		if err != nil || boardID <= 0 || findBoard(entry.scope.boards, boardID) == nil {
+		targetBoard := findBoard(entry.scope.boards, boardID)
+		if err != nil || boardID <= 0 || targetBoard == nil {
 			return c.Status(400).Render("home", homeData(entry, "無效的 Board 選擇。", nil))
+		}
+		if blocked, err := guardUnsavedSwitch(c, key, entry, "/scope/board", "board_id", strconv.Itoa(boardID), targetBoard.Name); blocked {
+			return err
 		}
 		if err := prefs.saveBoard(entry.accountID, entry.scope.siteID, entry.scope.projectID, boardID); err != nil {
 			return c.Status(500).Render("home", homeData(entry, "無法保存 Board 偏好。", nil))

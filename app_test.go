@@ -1862,3 +1862,302 @@ func TestIssueDrawerBlocksCrossProjectAndHandlesErrors(t *testing.T) {
 		t.Fatalf("expected 401 drawer error for expired session, got %d:\n%s", unauthResp.StatusCode, unauthBody)
 	}
 }
+
+func TestEditIssueUpdatesRowInPlacePreservesRichTextAndHandlesRejection(t *testing.T) {
+	searchCalls := 0
+	alp83Assigned := false
+	rejectPut := false
+	var putPayloads []map[string]any
+
+	makeIssues := func(start, count int) []map[string]any {
+		out := make([]map[string]any, 0, count)
+		for i := 0; i < count; i++ {
+			n := start + i
+			if n == 83 && alp83Assigned {
+				continue
+			}
+			out = append(out, map[string]any{
+				"key": fmt.Sprintf("ALP-%d", n),
+				"fields": map[string]any{
+					"summary": fmt.Sprintf("Candidate %d", n),
+					"status":  map[string]any{"name": "To Do"},
+					"project": map[string]any{"id": "100"},
+				},
+			})
+		}
+		return out
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/configuration":
+			fmt.Fprint(w, `{"estimation":{"type":"field","field":{"fieldId":"customfield_10016","displayName":"Story Points"}}}`)
+		case "/ex/jira/site-a/rest/api/3/user/assignable/search":
+			fmt.Fprint(w, `[{"accountId":"u-1","displayName":"Alice"}]`)
+		case "/ex/jira/site-a/rest/api/3/search/jql":
+			searchCalls++
+			var req struct {
+				NextPageToken string `json:"nextPageToken"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.NextPageToken == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"isLast": false, "nextPageToken": "p2", "issues": makeIssues(1, 50)})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"isLast": true, "issues": makeIssues(51, 50)})
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-83/editmeta":
+			fmt.Fprint(w, `{"fields":{
+				"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}},
+				"description":{"name":"Description","schema":{"type":"doc","system":"description"}},
+				"assignee":{"name":"Assignee","schema":{"type":"user","system":"assignee"}},
+				"priority":{"name":"Priority","schema":{"type":"priority","system":"priority"},"allowedValues":[{"id":"2","name":"High"},{"id":"3","name":"Medium"}]},
+				"customfield_10016":{"name":"Story Points","schema":{"type":"number"}}
+			}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-83":
+			if r.Method == "PUT" {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				putPayloads = append(putPayloads, body)
+				if rejectPut {
+					w.WriteHeader(403)
+					fmt.Fprint(w, `{"errorMessages":["Permission denied"]}`)
+					return
+				}
+				if f, ok := body["fields"].(map[string]any); ok {
+					if _, hasAsg := f["assignee"]; hasAsg {
+						alp83Assigned = true
+					}
+				}
+				w.WriteHeader(204)
+				return
+			}
+			fmt.Fprint(w, `{
+				"key":"ALP-83",
+				"fields":{
+					"summary":"Candidate 83",
+					"project":{"id":"100"},
+					"status":{"name":"To Do"},
+					"priority":{"id":"3","name":"Medium"},
+					"customfield_10016":5,
+					"description":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Rich spec","marks":[{"type":"strong"}]}]}]}
+				}
+			}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// Load 2 batches = 100 unassigned issues, open #83
+	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"assignee is EMPTY"}}, sess)
+	postForm(t, app, "/search/more", nil, sess)
+	visit(t, app, "/issues/ALP-83", sess)
+
+	// 1. Assign #83 to Alice -> only assignee sent in PUT, row #83 shows Alice in place, no re-query
+	resp := postForm(t, app, "/issues/ALP-83/edit", url.Values{
+		"site_id":      {"site-a"},
+		"project_id":   {"100"},
+		"summary":      {"Candidate 83"},
+		"assignee":     {"u-1"},
+		"priority":     {"3"},
+		"story_points": {"5"},
+	}, sess)
+	body := readBody(t, resp)
+	if resp.StatusCode != 200 || !strings.Contains(body, "已儲存") || !strings.Contains(body, "Alice") || !strings.Contains(body, "已載入 100 筆") {
+		t.Fatalf("expected saved edit with updated row in 100-row list, got %d:\n%s", resp.StatusCode, body)
+	}
+	if len(putPayloads) != 1 {
+		t.Fatalf("expected 1 PUT, got %d", len(putPayloads))
+	}
+	f0, _ := putPayloads[0]["fields"].(map[string]any)
+	if len(f0) != 1 || f0["assignee"] == nil {
+		t.Fatalf("expected diff-only PUT with only assignee, got: %#v", f0)
+	}
+	if searchCalls != 2 {
+		t.Fatalf("edit must not re-query search list, searchCalls=%d", searchCalls)
+	}
+
+	// 2. Edit ONLY title -> PUT contains only summary, preserving rich-text description
+	resp = postForm(t, app, "/issues/ALP-83/edit", url.Values{
+		"site_id":      {"site-a"},
+		"project_id":   {"100"},
+		"summary":      {"Renamed 83"},
+		"assignee":     {"u-1"},
+		"priority":     {"3"},
+		"story_points": {"5"},
+	}, sess)
+	if resp.StatusCode != 200 || len(putPayloads) != 2 {
+		t.Fatalf("expected 2nd PUT for title-only edit, status=%d puts=%d", resp.StatusCode, len(putPayloads))
+	}
+	f1, _ := putPayloads[1]["fields"].(map[string]any)
+	if len(f1) != 1 || f1["summary"] != "Renamed 83" {
+		t.Fatalf("expected title-only PUT without description, got: %#v", f1)
+	}
+
+	// 3. Jira rejects write (403) -> does not mark as saved, keeps draft, does not mutate list row
+	rejectPut = true
+	resp = postForm(t, app, "/issues/ALP-83/edit", url.Values{
+		"site_id":      {"site-a"},
+		"project_id":   {"100"},
+		"summary":      {"Rejected Title"},
+		"assignee":     {"u-1"},
+		"priority":     {"3"},
+		"story_points": {"5"},
+	}, sess)
+	rejBody := readBody(t, resp)
+	if resp.StatusCode != 403 || !strings.Contains(rejBody, "Permission denied") || !strings.Contains(rejBody, "Rejected Title") || strings.Contains(rejBody, "已儲存") {
+		t.Fatalf("expected 403 keeping draft without saved banner, got %d:\n%s", resp.StatusCode, rejBody)
+	}
+
+	// 4. Close drawer -> 100 rows preserved with ALP-83 still present; Reload search -> ALP-83 exits unassigned results
+	postForm(t, app, "/drawer/close", nil, sess)
+	afterClose := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(afterClose, "已載入 100 筆") || !strings.Contains(afterClose, "Renamed 83") || !strings.Contains(afterClose, "Alice") || strings.Contains(afterClose, "Rejected Title") {
+		t.Fatalf("expected 100 rows preserved with saved values (not rejected draft), got:\n%s", afterClose)
+	}
+	postForm(t, app, "/search/reload", nil, sess)
+	postForm(t, app, "/search/more", nil, sess)
+	afterReload := readBody(t, visit(t, app, "/", sess))
+	if strings.Contains(afterReload, "ALP-83") {
+		t.Fatalf("assigned ALP-83 should exit unassigned list after reload:\n%s", afterReload)
+	}
+}
+
+func TestUnsavedDrawerDraftGuardsAllThreeScopeSwitchesAndBlocksOutOfScopeEdit(t *testing.T) {
+	putCalls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Site A","url":"https://a.atlassian.net","scopes":["read:jira-work","write:jira-work"]},{"id":"site-b","name":"Site B","url":"https://b.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"pa1","key":"PA1","name":"Project A1"},{"id":"pa2","key":"PA2","name":"Project A2"}]}`)
+		case "/ex/jira/site-b/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"pb1","key":"PB1","name":"Project B1"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			if r.URL.Query().Get("projectKeyOrId") == "pa1" {
+				fmt.Fprint(w, `{"values":[{"id":10,"name":"Board 10","type":"scrum"},{"id":11,"name":"Board 11","type":"scrum"}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"values":[{"id":12,"name":"Board 12","type":"scrum"}]}`)
+		case "/ex/jira/site-b/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":20,"name":"Board 20","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint",
+			"/ex/jira/site-a/rest/agile/1.0/board/11/sprint",
+			"/ex/jira/site-a/rest/agile/1.0/board/12/sprint",
+			"/ex/jira/site-b/rest/agile/1.0/board/20/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/PA1-1/editmeta":
+			fmt.Fprint(w, `{"fields":{"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}}}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/PA1-1":
+			if r.Method == "PUT" {
+				putCalls++
+				w.WriteHeader(204)
+				return
+			}
+			fmt.Fprint(w, `{"key":"PA1-1","fields":{"summary":"Original Title","project":{"id":"pa1"},"status":{"name":"To Do"}}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/PA2-9":
+			if r.Method == "PUT" {
+				putCalls++
+				w.WriteHeader(204)
+				return
+			}
+			fmt.Fprint(w, `{"key":"PA2-9","fields":{"summary":"Other Project","project":{"id":"pa2"}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"pa1"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// Out-of-scope edits must never send PUT to Jira
+	if resp := postForm(t, app, "/issues/PA1-1/edit", url.Values{"site_id": {"site-b"}, "project_id": {"pa1"}, "summary": {"Bad"}}, sess); resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for wrong site_id, got %d", resp.StatusCode)
+	}
+	if resp := postForm(t, app, "/issues/PA1-1/edit", url.Values{"site_id": {"site-a"}, "project_id": {"pa2"}, "summary": {"Bad"}}, sess); resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for wrong project_id, got %d", resp.StatusCode)
+	}
+	if resp := postForm(t, app, "/issues/PA2-9/edit", url.Values{"site_id": {"site-a"}, "project_id": {"pa1"}, "summary": {"Bad"}}, sess); resp.StatusCode != 403 {
+		t.Fatalf("expected 403 for cross-project issue edit, got %d", resp.StatusCode)
+	}
+	if putCalls != 0 {
+		t.Fatalf("expected zero PUT calls for out-of-scope edits, got %d", putCalls)
+	}
+
+	// Open PA1-1 and make an unsaved draft via each of the 3 switch levels: Board, Project, Site
+	for _, tc := range []struct {
+		name      string
+		path      string
+		field     string
+		target    string
+		stayName  string
+		movedName string
+	}{
+		{"board", "/scope/board", "board_id", "11", "Board 10", "Board 11"},
+		{"project", "/scope/project", "project_id", "pa2", "Project A1", "Project A2"},
+		{"site", "/scope/site", "site_id", "site-b", "Site A", "Site B"},
+	} {
+		// Reset to Site A / PA1 / Board 10 and open PA1-1
+		postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}, "discard_draft": {"1"}}, sess)
+		postForm(t, app, "/scope/project", url.Values{"project_id": {"pa1"}, "discard_draft": {"1"}}, sess)
+		postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}, "discard_draft": {"1"}}, sess)
+		visit(t, app, "/issues/PA1-1", sess)
+
+		// Attempt switch with dirty=1 -> intercepted (409) with keep-editing and discard-and-switch options
+		resp := postForm(t, app, tc.path, url.Values{
+			tc.field:        {tc.target},
+			"dirty":         {"1"},
+			"draft_summary": {"Unsaved " + tc.name},
+		}, sess)
+		body := readBody(t, resp)
+		if resp.StatusCode != 409 || !strings.Contains(body, "繼續編輯") || !strings.Contains(body, "捨棄修改並切換") || !strings.Contains(body, "Unsaved "+tc.name) {
+			t.Fatalf("%s: expected 409 unsaved confirmation keeping draft, got %d:\n%s", tc.name, resp.StatusCode, body)
+		}
+
+		// Choose "繼續編輯" -> stays on original scope with draft preserved
+		postForm(t, app, "/scope/cancel-switch", nil, sess)
+		stayed := readBody(t, visit(t, app, "/", sess))
+		if !strings.Contains(stayed, tc.stayName) || !strings.Contains(stayed, "Unsaved "+tc.name) {
+			t.Fatalf("%s: continue editing should keep %s and draft, got:\n%s", tc.name, tc.stayName, stayed)
+		}
+
+		// Choose "捨棄修改並切換" -> switches to target and closes drawer
+		discard := postForm(t, app, tc.path, url.Values{
+			tc.field:        {tc.target},
+			"discard_draft": {"1"},
+		}, sess)
+		if discard.StatusCode/100 != 3 || discard.Header.Get("Location") != "/" {
+			t.Fatalf("%s: discard and switch expected redirect, got %d %q", tc.name, discard.StatusCode, discard.Header.Get("Location"))
+		}
+		moved := readBody(t, visit(t, app, "/", sess))
+		if !strings.Contains(moved, tc.movedName) || strings.Contains(moved, "Unsaved "+tc.name) {
+			t.Fatalf("%s: discard and switch should move to %s and close drawer, got:\n%s", tc.name, tc.movedName, moved)
+		}
+	}
+}

@@ -89,6 +89,21 @@
       </form>
       {{end}}
     </nav>
+    {{if .PendingSwitch}}
+    <div class="notice notice-err" role="alert">
+      <p>側欄有未儲存的修改，確定要切換至「{{.PendingSwitch.TargetLabel}}」嗎？</p>
+      <div style="display: flex; gap: 0.5rem;">
+        <form method="post" action="/scope/cancel-switch">
+          <button type="submit">繼續編輯</button>
+        </form>
+        <form method="post" action="{{.PendingSwitch.Action}}">
+          <input type="hidden" name="{{.PendingSwitch.FieldName}}" value="{{.PendingSwitch.TargetID}}">
+          <input type="hidden" name="discard_draft" value="1">
+          <button type="submit">捨棄修改並切換</button>
+        </form>
+      </div>
+    </div>
+    {{end}}
     {{if and .CurrentProject (not .CurrentBoard)}}
     <p>已選擇專案，請選擇常用的 Scrum Board 以檢視看板與查詢。</p>
     {{end}}
@@ -245,12 +260,12 @@
         </thead>
         <tbody>
           {{range .Search.Rows}}
-          <tr>
+          <tr data-row-key="{{.Key}}">
             <td>{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Key}}</a>{{else}}{{.Key}}{{end}}</td>
-            <td>{{.Summary}}</td>
-            <td>{{.Status}}</td>
-            <td>{{.Assignee}}</td>
-            <td>{{.Sprint}}</td>
+            <td data-col="summary">{{.Summary}}</td>
+            <td data-col="status">{{.Status}}</td>
+            <td data-col="assignee">{{.Assignee}}</td>
+            <td data-col="sprint">{{.Sprint}}</td>
             <td><a href="/issues/{{.Key}}" class="open-drawer" data-issue-key="{{.Key}}">查看</a></td>
           </tr>
           {{end}}
@@ -348,20 +363,67 @@
     (function () {
       var drawer = document.getElementById("issue-drawer");
       if (!drawer || !window.fetch) return;
+      var dirty = !!drawer.querySelector('[data-dirty="1"]');
+      drawer.addEventListener("input", function (e) {
+        if (e.target.closest("form[data-edit-form]")) dirty = true;
+      });
+      drawer.addEventListener("change", function (e) {
+        if (e.target.closest("form[data-edit-form]")) dirty = true;
+      });
       document.addEventListener("click", function (e) {
         var link = e.target.closest("a.open-drawer");
         if (!link) return;
         e.preventDefault();
         fetch(link.getAttribute("href"), { headers: { "X-Mini-Jira-Drawer": "1" } })
           .then(function (r) { return r.text(); })
-          .then(function (html) { drawer.innerHTML = html; })
+          .then(function (html) { drawer.innerHTML = html; dirty = false; })
           .catch(function () { drawer.innerHTML = '<div class="drawer-inner"><p class="notice notice-err" role="alert">無法載入票券側欄，請稍後再試。</p></div>'; });
       });
       drawer.addEventListener("submit", function (e) {
-        if (!e.target.matches("form[data-close-drawer]")) return;
-        e.preventDefault();
-        fetch("/drawer/close", { method: "POST", headers: { "X-Mini-Jira-Drawer": "1" } })
-          .then(function (r) { if (r.ok) drawer.innerHTML = ""; });
+        if (e.target.matches("form[data-close-drawer]")) {
+          e.preventDefault();
+          fetch("/drawer/close", { method: "POST", headers: { "X-Mini-Jira-Drawer": "1" } })
+            .then(function (r) { if (r.ok) { drawer.innerHTML = ""; dirty = false; } });
+          return;
+        }
+        if (e.target.matches("form[data-edit-form]")) {
+          e.preventDefault();
+          var body = new URLSearchParams(new FormData(e.target));
+          fetch(e.target.getAttribute("action"), { method: "POST", body: body, headers: { "X-Mini-Jira-Drawer": "1" } })
+            .then(function (r) { return r.text().then(function (html) { return { ok: r.ok, html: html }; }); })
+            .then(function (res) {
+              drawer.innerHTML = res.html;
+              dirty = !!drawer.querySelector('[data-dirty="1"]');
+              if (res.ok) {
+                var inner = drawer.querySelector(".drawer-inner");
+                if (inner && inner.dataset.issueKey) {
+                  var row = document.querySelector('tr[data-row-key="' + CSS.escape(inner.dataset.issueKey) + '"]');
+                  if (row) {
+                    var sum = row.querySelector('[data-col="summary"]');
+                    var asg = row.querySelector('[data-col="assignee"]');
+                    if (sum) sum.textContent = inner.dataset.issueSummary || "";
+                    if (asg) asg.textContent = inner.dataset.issueAssignee || "";
+                  }
+                }
+              }
+            })
+            .catch(function () { drawer.innerHTML = '<div class="drawer-inner"><p class="notice notice-err" role="alert">無法儲存變更，請稍後再試。</p></div>'; });
+        }
+      });
+      document.addEventListener("submit", function (e) {
+        if (!dirty || !e.target.closest(".scope-bar")) return;
+        var editForm = drawer.querySelector("form[data-edit-form]");
+        if (!editForm) return;
+        var addHidden = function (name, val) {
+          var inp = document.createElement("input");
+          inp.type = "hidden"; inp.name = name; inp.value = val;
+          e.target.appendChild(inp);
+        };
+        addHidden("dirty", "1");
+        ["summary", "description", "assignee", "priority", "story_points"].forEach(function (k) {
+          var el = editForm.elements[k];
+          if (el) addHidden("draft_" + k, el.value);
+        });
       });
     })();
   </script>

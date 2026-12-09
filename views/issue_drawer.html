@@ -1,4 +1,4 @@
-<div class="drawer-inner" role="region" aria-label="Issue 詳情側欄">
+<div class="drawer-inner" role="region" aria-label="Issue 詳情側欄"{{if .Issue}} data-issue-key="{{.Issue.Key}}" data-issue-summary="{{.Issue.Summary}}" data-issue-assignee="{{.Issue.Assignee}}"{{end}}{{if .Dirty}} data-dirty="1"{{end}}>
   <div class="drawer-header">
     <div>
       {{if .Issue}}
@@ -11,9 +11,13 @@
       <button type="submit">關閉側欄</button>
     </form>
   </div>
+  {{if .SavedMessage}}
+  <p class="notice notice-ok" role="status">{{.SavedMessage}}</p>
+  {{end}}
   {{if .Error}}
   <p class="notice notice-err" role="alert">{{.Error}}</p>
-  {{else if .Issue}}
+  {{end}}
+  {{if .Issue}}
   <h3>{{.Issue.Summary}}</h3>
   <dl class="drawer-meta">
     <dt>狀態</dt><dd>{{.Issue.Status}}</dd>
@@ -23,7 +27,49 @@
     <dt>Sprint</dt><dd>{{.Issue.Sprint}}</dd>
   </dl>
   {{if .Issue.HasRichFormat}}
-  <p class="notice">此票包含富文字或進階格式，複雜內容請{{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener">前往 Jira 原頁檢視</a>{{else}}於 Jira 原頁檢視{{end}}。</p>
+  <p class="notice">此票包含富文字或進階格式，複雜內容請{{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener">前往 Jira 原頁檢視與編輯</a>{{else}}於 Jira 原頁檢視{{end}}。</p>
+  {{end}}
+  {{if .CanEdit}}
+  <form method="post" action="/issues/{{.Issue.Key}}/edit" data-edit-form style="display: flex; flex-direction: column; gap: 0.6rem; margin: 1rem 0;">
+    <input type="hidden" name="site_id" value="{{.SiteID}}">
+    <input type="hidden" name="project_id" value="{{.ProjectID}}">
+    {{if .EditSummary}}
+    <label>標題
+      <input type="text" name="summary" value="{{.Input.Summary}}" required>
+    </label>
+    {{end}}
+    {{if .EditDescription}}
+    <label>描述（純文字）
+      <textarea name="description" rows="4">{{.Input.Description}}</textarea>
+    </label>
+    {{end}}
+    {{if .EditAssignee}}
+    <label>負責人
+      <select name="assignee">
+        <option value="">未指派</option>
+        {{range .Assignees}}
+        <option value="{{.AccountID}}"{{if eq $.Input.Assignee .AccountID}} selected{{end}}>{{.DisplayName}}</option>
+        {{end}}
+      </select>
+    </label>
+    {{end}}
+    {{if .EditPriority}}
+    <label>優先級
+      <select name="priority">
+        <option value="">不變更</option>
+        {{range .Priorities}}
+        <option value="{{.ID}}"{{if eq $.Input.Priority .ID}} selected{{end}}>{{.Name}}</option>
+        {{end}}
+      </select>
+    </label>
+    {{end}}
+    {{if .EditStoryPoints}}
+    <label>點數
+      <input type="number" step="any" name="story_points" value="{{.Input.StoryPoints}}">
+    </label>
+    {{end}}
+    <div><button type="submit">儲存變更</button></div>
+  </form>
   {{end}}
   <h4>描述</h4>
   {{if .Issue.Description}}
