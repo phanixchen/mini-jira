@@ -17,6 +17,7 @@ import (
 const jiraScope = "read:jira-work"
 const jiraWriteScope = "write:jira-work"
 const oauthScope = "read:me read:jira-work read:jira-user write:jira-work read:project:jira read:board-scope:jira-software read:sprint:jira-software"
+const searchBatchSize = 50
 
 type provider struct {
 	clientID, secret       string
@@ -57,6 +58,35 @@ type boardCard struct {
 	Assignee string
 	Points   string
 	URL      string
+}
+
+type savedFilter struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	JQL  string `json:"jql"`
+}
+
+type searchRow struct {
+	Key      string
+	Summary  string
+	Status   string
+	Assignee string
+	Sprint   string
+	URL      string
+}
+
+type searchPage struct {
+	Rows          []searchRow
+	NextPageToken string
+	IsLast        bool
+}
+
+type searchRequest struct {
+	siteID        string
+	siteURL       string
+	projectID     string
+	rawJQL        string
+	nextPageToken string
 }
 
 type issueType struct {
@@ -476,6 +506,210 @@ func (p provider) createIssue(ctx context.Context, token, siteID string, draft i
 		return createdIssue{}, errors.New("missing created issue key")
 	}
 	return created, nil
+}
+
+func isIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func isSpaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+func findTopLevelOrderBy(jql string) int {
+	var quote byte
+	depth := 0
+	for i := 0; i < len(jql); i++ {
+		ch := jql[i]
+		if quote != 0 {
+			if ch == '\\' && i+1 < len(jql) {
+				i++
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'':
+			quote = ch
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth != 0 || (i > 0 && isIdentChar(jql[i-1])) {
+				continue
+			}
+			if i+5 <= len(jql) && strings.EqualFold(jql[i:i+5], "ORDER") {
+				j := i + 5
+				if j < len(jql) && isSpaceByte(jql[j]) {
+					for j < len(jql) && isSpaceByte(jql[j]) {
+						j++
+					}
+					if j+2 <= len(jql) && strings.EqualFold(jql[j:j+2], "BY") && (j+2 == len(jql) || !isIdentChar(jql[j+2])) {
+						return i
+					}
+				}
+			}
+		}
+	}
+	return -1
+}
+
+func scopeJQLToProject(projectID, rawJQL string) string {
+	trimmed := strings.TrimSpace(rawJQL)
+	if trimmed == "" {
+		return "project = " + projectID
+	}
+	idx := findTopLevelOrderBy(trimmed)
+	if idx < 0 {
+		return fmt.Sprintf("project = %s AND (%s)", projectID, trimmed)
+	}
+	filterPart := strings.TrimSpace(trimmed[:idx])
+	orderPart := strings.TrimSpace(trimmed[idx:])
+	if filterPart == "" {
+		return fmt.Sprintf("project = %s %s", projectID, orderPart)
+	}
+	return fmt.Sprintf("project = %s AND (%s) %s", projectID, filterPart, orderPart)
+}
+
+func extractSprintName(raw any) string {
+	switch v := raw.(type) {
+	case []any:
+		var last string
+		for _, item := range v {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := m["name"].(string)
+			if name == "" {
+				continue
+			}
+			if state, _ := m["state"].(string); strings.EqualFold(state, "active") {
+				return name
+			}
+			last = name
+		}
+		if last != "" {
+			return last
+		}
+	case map[string]any:
+		if name, _ := v["name"].(string); name != "" {
+			return name
+		}
+	}
+	return "未排入"
+}
+
+func (p provider) myFilters(ctx context.Context, token, siteID string) ([]savedFilter, error) {
+	var filters []savedFilter
+	if err := p.getJiraJSON(ctx, token, siteID, "/rest/api/3/filter/my", &filters); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(filters, func(f savedFilter) bool { return f.ID == "" }), nil
+}
+
+func (p provider) filterByID(ctx context.Context, token, siteID, filterID string) (savedFilter, error) {
+	var f savedFilter
+	path := fmt.Sprintf("/rest/api/3/filter/%s", url.PathEscape(filterID))
+	if err := p.getJiraJSON(ctx, token, siteID, path, &f); err != nil {
+		return savedFilter{}, err
+	}
+	if f.ID == "" {
+		return savedFilter{}, errors.New("missing filter id")
+	}
+	return f, nil
+}
+
+func (p provider) sprintFieldID(ctx context.Context, token, siteID string) string {
+	var fields []struct {
+		ID     string `json:"id"`
+		Schema struct {
+			Custom string `json:"custom"`
+		} `json:"schema"`
+	}
+	if err := p.getJiraJSON(ctx, token, siteID, "/rest/api/3/field", &fields); err == nil {
+		for _, f := range fields {
+			if f.ID != "" && f.Schema.Custom == "com.pyxis.greenhopper.jira:gh-sprint" {
+				return f.ID
+			}
+		}
+	}
+	return "customfield_10020"
+}
+
+func (p provider) searchIssues(ctx context.Context, token string, req searchRequest) (searchPage, error) {
+	sprintField := p.sprintFieldID(ctx, token, req.siteID)
+	body := map[string]any{
+		"jql":        scopeJQLToProject(req.projectID, req.rawJQL),
+		"maxResults": searchBatchSize,
+		"fields":     []string{"summary", "status", "assignee", "project", sprintField},
+	}
+	if req.nextPageToken != "" {
+		body["nextPageToken"] = req.nextPageToken
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return searchPage{}, err
+	}
+	u := fmt.Sprintf("%s/%s/rest/api/3/search/jql", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(req.siteID))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
+	if err != nil {
+		return searchPage{}, err
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+token)
+	httpReq.Header.Set("Content-Type", "application/json")
+	var res struct {
+		IsLast        *bool  `json:"isLast"`
+		NextPageToken string `json:"nextPageToken"`
+		Issues        []struct {
+			Key    string         `json:"key"`
+			Fields map[string]any `json:"fields"`
+		} `json:"issues"`
+	}
+	if err := p.readJSON(httpReq, &res); err != nil {
+		return searchPage{}, err
+	}
+	var rows []searchRow
+	for _, issue := range res.Issues {
+		if issue.Key == "" {
+			continue
+		}
+		if id := nestedString(issue.Fields, "project", "id"); id != "" && id != req.projectID {
+			continue
+		}
+		summary, _ := issue.Fields["summary"].(string)
+		status := nestedString(issue.Fields, "status", "name")
+		if status == "" {
+			status = "未分類"
+		}
+		assignee := nestedString(issue.Fields, "assignee", "displayName")
+		if assignee == "" {
+			assignee = "未指派"
+		}
+		rows = append(rows, searchRow{
+			Key:      issue.Key,
+			Summary:  summary,
+			Status:   status,
+			Assignee: assignee,
+			Sprint:   extractSprintName(issue.Fields[sprintField]),
+			URL:      jiraURL(req.siteURL, "/browse/"+url.PathEscape(issue.Key)),
+		})
+	}
+	isLast := res.NextPageToken == ""
+	if res.IsLast != nil {
+		isLast = *res.IsLast || res.NextPageToken == ""
+	}
+	return searchPage{
+		Rows:          rows,
+		NextPageToken: res.NextPageToken,
+		IsLast:        isLast,
+	}, nil
 }
 
 func plainTextToADF(text string) map[string]any {

@@ -24,6 +24,11 @@
     .board-column { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: 0.75rem; }
     .board-card { background: #fff; border: 1px solid #d0d7de; border-radius: 4px; padding: 0.5rem 0.75rem; margin-top: 0.5rem; }
     .board-card-meta { font-size: 0.85rem; color: #57606a; margin-top: 0.25rem; }
+    .issue-search { padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 1.5rem; }
+    .search-forms { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; margin-bottom: 1rem; }
+    .search-forms form { display: flex; gap: 0.5rem; align-items: end; }
+    .search-table { width: 100%; border-collapse: collapse; margin-top: 0.75rem; }
+    .search-table th, .search-table td { text-align: left; padding: 0.5rem; border-bottom: 1px solid #d0d7de; }
   </style>
 </head>
 <body>
@@ -128,6 +133,72 @@
       {{else}}
       <p>此 Sprint 目前沒有符合目前專案與 Board Filter 的卡片。</p>
       {{end}}
+      {{end}}
+      {{end}}
+    </section>
+    {{end}}
+    {{if .Search}}
+    <section class="issue-search" aria-label="專案查詢">
+      <div class="board-header">
+        <h2>查詢目前專案（{{.CurrentProject.Name}}）</h2>
+        {{if .Search.Searched}}
+        <form method="post" action="/search/reload">
+          <button type="submit">重新查詢</button>
+        </form>
+        {{end}}
+      </div>
+      <div class="search-forms">
+        <form method="post" action="/search">
+          <input type="hidden" name="mode" value="jql">
+          <label>JQL
+            <input type="text" name="jql" value="{{.Search.JQL}}" size="40" placeholder="例如：assignee is EMPTY ORDER BY updated DESC">
+          </label>
+          <button type="submit">執行 JQL</button>
+        </form>
+        {{if .Search.Filters}}
+        <form method="post" action="/search">
+          <input type="hidden" name="mode" value="filter">
+          <label>已存 Filter
+            <select name="filter_id">
+              <option value="">選擇已存 Filter</option>
+              {{range .Search.Filters}}
+              <option value="{{.ID}}"{{if eq $.Search.FilterID .ID}} selected{{end}}>{{.Name}}</option>
+              {{end}}
+            </select>
+          </label>
+          <button type="submit">執行 Filter</button>
+        </form>
+        {{end}}
+      </div>
+      {{if .Search.Error}}
+      <p class="notice notice-err" role="alert">{{.Search.Error}}</p>
+      {{end}}
+      {{if .Search.Searched}}
+      {{if .Search.Rows}}
+      <p>已載入 {{len .Search.Rows}} 筆{{if .Search.FilterName}}（Filter：{{.Search.FilterName}}）{{end}}</p>
+      <table class="search-table">
+        <thead>
+          <tr><th>Key</th><th>標題</th><th>狀態</th><th>負責人</th><th>Sprint</th></tr>
+        </thead>
+        <tbody>
+          {{range .Search.Rows}}
+          <tr>
+            <td>{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Key}}</a>{{else}}{{.Key}}{{end}}</td>
+            <td>{{.Summary}}</td>
+            <td>{{.Status}}</td>
+            <td>{{.Assignee}}</td>
+            <td>{{.Sprint}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+      {{if .Search.HasMore}}
+      <form method="post" action="/search/more" style="margin-top: 0.75rem;">
+        <button type="submit">載入更多</button>
+      </form>
+      {{end}}
+      {{else}}
+      <p>查無符合條件的票。</p>
       {{end}}
       {{end}}
     </section>

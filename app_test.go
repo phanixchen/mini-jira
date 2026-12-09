@@ -1116,3 +1116,225 @@ func TestSprintBoardReloadFailurePreservesCachedViewAndSelectedSprint(t *testing
 		t.Fatalf("expected revisit after failed reload to still show cached Sprint 52, got:\n%s", revisit)
 	}
 }
+
+func TestSearchRequiresBoardAndScopesJQLAndFilterToProject(t *testing.T) {
+	var seenJQLs []string
+	var seenMaxResults []int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			// 0 active sprints — search must still be available once board is selected
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case "/ex/jira/site-a/rest/api/3/filter/my":
+			fmt.Fprint(w, `[{"id":"77","name":"Unassigned Candidates","jql":"project in (ALP, OTH) AND (status = \"To Do\" OR assignee is EMPTY) ORDER BY priority DESC"}]`)
+		case "/ex/jira/site-a/rest/api/3/filter/77":
+			fmt.Fprint(w, `{"id":"77","name":"Unassigned Candidates","jql":"project in (ALP, OTH) AND (status = \"To Do\" OR assignee is EMPTY) ORDER BY priority DESC"}`)
+		case "/ex/jira/site-a/rest/api/3/field":
+			fmt.Fprint(w, `[{"id":"customfield_10025","name":"Sprint","schema":{"custom":"com.pyxis.greenhopper.jira:gh-sprint"}}]`)
+		case "/ex/jira/site-a/rest/api/3/search/jql":
+			var req struct {
+				JQL        string `json:"jql"`
+				MaxResults int    `json:"maxResults"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, "bad json", 400)
+				return
+			}
+			seenJQLs = append(seenJQLs, req.JQL)
+			seenMaxResults = append(seenMaxResults, req.MaxResults)
+			fmt.Fprint(w, `{"isLast":true,"issues":[
+				{"key":"ALP-88","fields":{"summary":"Outside board filter issue","status":{"name":"Backlog"},"assignee":{"displayName":"Alice"},"project":{"id":"100"},"customfield_10025":[{"id":9,"name":"Sprint 9","state":"active"}]}},
+				{"key":"OTH-1","fields":{"summary":"Cross project leak","status":{"name":"Backlog"},"project":{"id":"200"}}}
+			]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+
+	// Without a board selected, search UI is hidden and POST /search is rejected with 400
+	noBoardPage := readBody(t, visit(t, app, "/", sess))
+	if strings.Contains(noBoardPage, `action="/search"`) {
+		t.Fatalf("search form should not be shown before selecting a board:\n%s", noBoardPage)
+	}
+	if resp := postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"status = Open"}}, sess); resp.StatusCode != 400 {
+		t.Fatalf("expected 400 when searching without board, got %d", resp.StatusCode)
+	}
+	if len(seenJQLs) != 0 {
+		t.Fatalf("expected zero Jira searches before board selected, got %d", len(seenJQLs))
+	}
+
+	// Select board (with 0 active sprints) -> search UI appears with saved Filter option
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+	boardPage := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(boardPage, `action="/search"`) || !strings.Contains(boardPage, "Unassigned Candidates") {
+		t.Fatalf("expected search form and saved filter option, got:\n%s", boardPage)
+	}
+
+	// Search by JQL with OR + ORDER BY -> scoped cleanly, shows issue fields, filters out cross-project issue
+	resp := postForm(t, app, "/search", url.Values{
+		"mode": {"jql"},
+		"jql":  {`status = "To Do" OR summary ~ "order by date" ORDER BY updated DESC`},
+	}, sess)
+	if resp.StatusCode/100 != 3 || resp.Header.Get("Location") != "/" {
+		t.Fatalf("jql search: status %d loc %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	body := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "ALP-88") || !strings.Contains(body, "Outside board filter issue") || !strings.Contains(body, "Backlog") || !strings.Contains(body, "Alice") || !strings.Contains(body, "Sprint 9") || !strings.Contains(body, `href="https://alpha.atlassian.net/browse/ALP-88"`) {
+		t.Fatalf("expected search result row with key/summary/status/assignee/sprint/link, got:\n%s", body)
+	}
+	if strings.Contains(body, "OTH-1") || strings.Contains(body, "Cross project leak") {
+		t.Fatalf("cross-project issue must not appear in search results:\n%s", body)
+	}
+	wantJQL1 := `project = 100 AND (status = "To Do" OR summary ~ "order by date") ORDER BY updated DESC`
+	if len(seenJQLs) != 1 || seenJQLs[0] != wantJQL1 || seenMaxResults[0] != 50 {
+		t.Fatalf("unexpected scoped JQL: got %q (maxResults=%v), want %q", seenJQLs, seenMaxResults, wantJQL1)
+	}
+
+	// Search by saved Filter -> loads live filter JQL and scopes it while keeping OR and ORDER BY
+	resp = postForm(t, app, "/search", url.Values{
+		"mode":      {"filter"},
+		"filter_id": {"77"},
+	}, sess)
+	if resp.StatusCode/100 != 3 || resp.Header.Get("Location") != "/" {
+		t.Fatalf("filter search: status %d loc %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	wantJQL2 := `project = 100 AND (project in (ALP, OTH) AND (status = "To Do" OR assignee is EMPTY)) ORDER BY priority DESC`
+	if len(seenJQLs) != 2 || seenJQLs[1] != wantJQL2 {
+		t.Fatalf("unexpected filter scoped JQL: got %q, want %q", seenJQLs, wantJQL2)
+	}
+}
+
+func TestSearchPaginationReloadAndErrorStates(t *testing.T) {
+	makeIssues := func(start, count int) []map[string]any {
+		out := make([]map[string]any, 0, count)
+		for i := 0; i < count; i++ {
+			n := start + i
+			out = append(out, map[string]any{
+				"key": fmt.Sprintf("ALP-%d", n),
+				"fields": map[string]any{
+					"summary": fmt.Sprintf("Candidate %d", n),
+					"status":  map[string]any{"name": "To Do"},
+					"project": map[string]any{"id": "100"},
+				},
+			})
+		}
+		return out
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case "/ex/jira/site-a/rest/api/3/search/jql":
+			var req struct {
+				JQL           string `json:"jql"`
+				MaxResults    int    `json:"maxResults"`
+				NextPageToken string `json:"nextPageToken"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch {
+			case strings.Contains(req.JQL, "invalid~syntax"):
+				w.WriteHeader(400)
+				fmt.Fprint(w, `{"errorMessages":["Error in the JQL Query"]}`)
+			case strings.Contains(req.JQL, "upstream=down"):
+				w.WriteHeader(503)
+				fmt.Fprint(w, `{"errorMessages":["Service unavailable"]}`)
+			case strings.Contains(req.JQL, "status = Empty"):
+				fmt.Fprint(w, `{"isLast":true,"issues":[]}`)
+			default:
+				var resp map[string]any
+				switch req.NextPageToken {
+				case "":
+					resp = map[string]any{"isLast": false, "nextPageToken": "page-2", "issues": makeIssues(1, 50)}
+				case "page-2":
+					resp = map[string]any{"isLast": false, "nextPageToken": "page-3", "issues": makeIssues(51, 50)}
+				case "page-3":
+					resp = map[string]any{"isLast": true, "issues": makeIssues(101, 5)}
+				}
+				_ = json.NewEncoder(w).Encode(resp)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// Batch 1: 50 items with Load More
+	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"assignee is EMPTY"}}, sess)
+	body := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "已載入 50 筆") || !strings.Contains(body, "ALP-1") || !strings.Contains(body, "ALP-50") || strings.Contains(body, "ALP-51") || !strings.Contains(body, "載入更多") {
+		t.Fatalf("expected first batch of 50 with load more, got:\n%s", body)
+	}
+
+	// Batch 2: appends 50 -> 100 items
+	postForm(t, app, "/search/more", nil, sess)
+	body = readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "已載入 100 筆") || !strings.Contains(body, "ALP-1") || !strings.Contains(body, "ALP-100") || !strings.Contains(body, "載入更多") {
+		t.Fatalf("expected 100 accumulated items with load more, got:\n%s", body)
+	}
+
+	// Batch 3: appends final 5 -> 105 items, no more button
+	postForm(t, app, "/search/more", nil, sess)
+	body = readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "已載入 105 筆") || !strings.Contains(body, "ALP-105") || strings.Contains(body, `action="/search/more"`) {
+		t.Fatalf("expected 105 items without load more button, got:\n%s", body)
+	}
+
+	// Reload restarts from batch 1 (50 items)
+	postForm(t, app, "/search/reload", nil, sess)
+	body = readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(body, "已載入 50 筆") || strings.Contains(body, "ALP-51") || !strings.Contains(body, "載入更多") {
+		t.Fatalf("expected reload to reset to first 50 items, got:\n%s", body)
+	}
+
+	// Empty results vs invalid JQL (400) vs read failure (502)
+	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"status = Empty"}}, sess)
+	emptyBody := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(emptyBody, "查無符合條件的票") {
+		t.Fatalf("expected empty result message, got:\n%s", emptyBody)
+	}
+
+	invalidResp := postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"invalid~syntax"}}, sess)
+	invalidBody := readBody(t, invalidResp)
+	if invalidResp.StatusCode != 400 || !strings.Contains(invalidBody, "查詢條件無效") || !strings.Contains(invalidBody, "Error in the JQL Query") {
+		t.Fatalf("expected 400 invalid JQL message, got %d:\n%s", invalidResp.StatusCode, invalidBody)
+	}
+
+	failResp := postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"upstream=down"}}, sess)
+	failBody := readBody(t, failResp)
+	if failResp.StatusCode != 502 || !strings.Contains(failBody, "無法讀取查詢結果") {
+		t.Fatalf("expected 502 read failure message, got %d:\n%s", failResp.StatusCode, failBody)
+	}
+}

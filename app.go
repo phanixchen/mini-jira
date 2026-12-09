@@ -42,6 +42,7 @@ type session struct {
 	sites     []site
 	scope     scope
 	board     boardView
+	search    searchView
 	expires   time.Time
 }
 
@@ -276,13 +277,140 @@ func loadBoard(ctx context.Context, p provider, entry session, preferredSprintID
 	return bv, nil
 }
 
+type searchView struct {
+	SiteID        string
+	ProjectID     string
+	BoardID       int
+	FiltersLoaded bool
+	Filters       []savedFilter
+	Mode          string
+	JQL           string
+	FilterID      string
+	FilterName    string
+	Rows          []searchRow
+	NextPageToken string
+	HasMore       bool
+	Searched      bool
+	Error         string
+}
+
+func (sv searchView) matches(sc scope) bool {
+	return sv.SiteID == sc.siteID && sv.ProjectID == sc.projectID && sv.BoardID == sc.boardID
+}
+
+func ensureSearchView(ctx context.Context, p provider, entry session) searchView {
+	curSite, curProj, curBoard, ok := entry.activeBoardScope()
+	if !ok {
+		return searchView{}
+	}
+	sv := entry.search
+	if !sv.matches(entry.scope) {
+		sv = searchView{
+			SiteID:    curSite.ID,
+			ProjectID: curProj.ID,
+			BoardID:   curBoard.ID,
+		}
+	}
+	if !sv.FiltersLoaded {
+		if filters, err := p.myFilters(ctx, entry.token, curSite.ID); err == nil {
+			sv.Filters = filters
+		}
+		sv.FiltersLoaded = true
+	}
+	return sv
+}
+
+func classifySearchError(err error) (int, string) {
+	var je jiraError
+	if errors.As(err, &je) {
+		switch je.StatusCode {
+		case 400:
+			return 400, "查詢條件無效：" + je.Message
+		case 403:
+			return 403, "無法讀取查詢結果：" + je.Message
+		default:
+			return 502, "無法讀取查詢結果：" + je.Message
+		}
+	}
+	return 502, "無法讀取查詢結果：無法連線至 Jira。"
+}
+
+func executeSearch(ctx context.Context, p provider, entry session, sv searchView, mode, jql, filterID, nextPageToken string, appendRows bool) (searchView, int, error) {
+	curSite, curProj, _, ok := entry.activeBoardScope()
+	if !ok {
+		return sv, 400, errors.New("請先選擇站台、專案與 Board。")
+	}
+	rawJQL := jql
+	filterName := ""
+	switch mode {
+	case "filter":
+		if strings.TrimSpace(filterID) == "" {
+			sv.Mode = "filter"
+			sv.FilterID = ""
+			sv.Error = "查詢條件無效：請選擇已存 Filter。"
+			return sv, 400, errors.New(sv.Error)
+		}
+		f, err := p.filterByID(ctx, entry.token, curSite.ID, filterID)
+		if err != nil {
+			status, msg := classifySearchError(err)
+			sv.Mode = "filter"
+			sv.FilterID = filterID
+			sv.Error = msg
+			return sv, status, err
+		}
+		rawJQL = f.JQL
+		filterName = f.Name
+	default:
+		mode = "jql"
+	}
+	page, err := p.searchIssues(ctx, entry.token, searchRequest{
+		siteID:        curSite.ID,
+		siteURL:       curSite.URL,
+		projectID:     curProj.ID,
+		rawJQL:        rawJQL,
+		nextPageToken: nextPageToken,
+	})
+	if err != nil {
+		status, msg := classifySearchError(err)
+		sv.Mode = mode
+		sv.JQL = jql
+		sv.FilterID = filterID
+		sv.FilterName = filterName
+		sv.Error = msg
+		if !appendRows {
+			sv.Rows = nil
+			sv.NextPageToken = ""
+			sv.HasMore = false
+			sv.Searched = false
+		}
+		return sv, status, err
+	}
+	sv.Mode = mode
+	sv.JQL = jql
+	sv.FilterID = filterID
+	sv.FilterName = filterName
+	if appendRows {
+		sv.Rows = append(append([]searchRow(nil), sv.Rows...), page.Rows...)
+	} else {
+		sv.Rows = page.Rows
+	}
+	sv.NextPageToken = page.NextPageToken
+	sv.HasMore = !page.IsLast && page.NextPageToken != ""
+	sv.Searched = true
+	sv.Error = ""
+	return sv, 200, nil
+}
+
 func homeData(entry session, message string, createForm *createFormView) fiber.Map {
 	var board *boardView
 	var currentSprint *sprint
+	var search *searchView
 	if _, _, _, ok := entry.activeBoardScope(); ok {
 		b := entry.board
 		board = &b
 		currentSprint = b.currentSprint()
+		s := entry.search
+		search = &s
 	}
 	return fiber.Map{
 		"Message":        message,
@@ -295,6 +423,7 @@ func homeData(entry session, message string, createForm *createFormView) fiber.M
 		"CurrentBoard":   entry.currentBoard(),
 		"Board":          board,
 		"CurrentSprint":  currentSprint,
+		"Search":         search,
 		"CreateForm":     createForm,
 	}
 }
@@ -455,15 +584,95 @@ func newApp(p provider, dataDir string) *fiber.App {
 	app.Get("/", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
 		entry := store.current(key)
-		if _, _, _, ok := entry.activeBoardScope(); entry.token != "" && ok && !entry.board.matches(entry.scope) {
-			bv, _ := loadBoard(c.Context(), p, entry, 0)
-			store.update(key, func(e *session) {
-				e.board = bv
-			})
-			entry.board = bv
+		if _, _, _, ok := entry.activeBoardScope(); entry.token != "" && ok {
+			changed := false
+			if !entry.board.matches(entry.scope) {
+				entry.board, _ = loadBoard(c.Context(), p, entry, 0)
+				changed = true
+			}
+			if !entry.search.matches(entry.scope) || !entry.search.FiltersLoaded {
+				entry.search = ensureSearchView(c.Context(), p, entry)
+				changed = true
+			}
+			if changed {
+				b, sv := entry.board, entry.search
+				store.update(key, func(e *session) {
+					e.board = b
+					e.search = sv
+				})
+			}
 		}
 		form := loadCreateForm(c.Context(), p, entry, c.Query("issue_type"))
 		return c.Render("home", homeData(entry, "", form))
+	})
+	app.Post("/search", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			return c.Redirect().To("/")
+		}
+		if _, _, _, ok := entry.activeBoardScope(); !ok {
+			return c.Status(400).Render("home", homeData(entry, "請先選擇 Board 後再執行查詢。", nil))
+		}
+		sv := ensureSearchView(c.Context(), p, entry)
+		sv, status, err := executeSearch(c.Context(), p, entry, sv, c.FormValue("mode"), c.FormValue("jql"), c.FormValue("filter_id"), "", false)
+		store.update(key, func(e *session) {
+			e.search = sv
+		})
+		if err != nil {
+			entry.search = sv
+			form := loadCreateForm(c.Context(), p, entry, "")
+			return c.Status(status).Render("home", homeData(entry, "", form))
+		}
+		return c.Redirect().To("/")
+	})
+	app.Post("/search/more", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			return c.Redirect().To("/")
+		}
+		if _, _, _, ok := entry.activeBoardScope(); !ok {
+			return c.Status(400).Render("home", homeData(entry, "請先選擇 Board 後再執行查詢。", nil))
+		}
+		sv := ensureSearchView(c.Context(), p, entry)
+		if !sv.Searched || !sv.HasMore || sv.NextPageToken == "" {
+			return c.Redirect().To("/")
+		}
+		sv, status, err := executeSearch(c.Context(), p, entry, sv, sv.Mode, sv.JQL, sv.FilterID, sv.NextPageToken, true)
+		store.update(key, func(e *session) {
+			e.search = sv
+		})
+		if err != nil {
+			entry.search = sv
+			form := loadCreateForm(c.Context(), p, entry, "")
+			return c.Status(status).Render("home", homeData(entry, "", form))
+		}
+		return c.Redirect().To("/")
+	})
+	app.Post("/search/reload", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			return c.Redirect().To("/")
+		}
+		if _, _, _, ok := entry.activeBoardScope(); !ok {
+			return c.Status(400).Render("home", homeData(entry, "請先選擇 Board 後再執行查詢。", nil))
+		}
+		sv := ensureSearchView(c.Context(), p, entry)
+		if !sv.Searched {
+			return c.Redirect().To("/")
+		}
+		sv, status, err := executeSearch(c.Context(), p, entry, sv, sv.Mode, sv.JQL, sv.FilterID, "", false)
+		store.update(key, func(e *session) {
+			e.search = sv
+		})
+		if err != nil {
+			entry.search = sv
+			form := loadCreateForm(c.Context(), p, entry, "")
+			return c.Status(status).Render("home", homeData(entry, "", form))
+		}
+		return c.Redirect().To("/")
 	})
 	app.Post("/board/sprint", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
@@ -659,6 +868,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		store.update(key, func(e *session) {
 			e.scope = sc
 			e.board = boardView{}
+			e.search = searchView{}
 		})
 		if boardErr != nil {
 			return c.Status(502).Render("home", homeData(store.current(key), "無法取得該專案的 Scrum Board 清單。", nil))
@@ -690,6 +900,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			e.scope.boards = boards
 			e.scope.boardID = boardID
 			e.board = boardView{}
+			e.search = searchView{}
 		})
 		return c.Redirect().To("/")
 	})
@@ -712,6 +923,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		store.update(key, func(e *session) {
 			e.scope.boardID = boardID
 			e.board = boardView{}
+			e.search = searchView{}
 		})
 		return c.Redirect().To("/")
 	})
