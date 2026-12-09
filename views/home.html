@@ -11,6 +11,13 @@
     .scope-bar form { display: flex; gap: 0.5rem; align-items: end; }
     .scope-bar label { display: flex; flex-direction: column; font-size: 0.875rem; font-weight: 600; }
     .scope-summary { margin: 0 0 1rem; font-weight: 600; }
+    .create-issue { padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; margin-top: 1.5rem; }
+    .create-issue form { display: flex; flex-direction: column; gap: 0.75rem; max-width: 36rem; }
+    .create-issue label { display: flex; flex-direction: column; font-size: 0.875rem; font-weight: 600; gap: 0.25rem; }
+    .create-issue .issue-type-form { flex-direction: row; align-items: end; margin-bottom: 1rem; }
+    .notice { padding: 0.75rem; border-radius: 4px; margin-bottom: 1rem; }
+    .notice-ok { background: #dafbe1; border: 1px solid #4ac26b; }
+    .notice-err { background: #ffebe9; border: 1px solid #ff8182; }
   </style>
 </head>
 <body>
@@ -66,6 +73,79 @@
     </nav>
     {{if and .CurrentProject (not .CurrentBoard)}}
     <p>已選擇專案，請選擇常用的 Scrum Board 以檢視看板與查詢。</p>
+    {{end}}
+    {{if .CreateForm}}
+    <section class="create-issue" aria-label="建立 Issue">
+      <h2>在 {{.CurrentProject.Name}} 開立新票</h2>
+      {{if .CreateForm.CreatedKey}}
+      <p class="notice notice-ok" role="status">
+        已建立 <strong>{{.CreateForm.CreatedKey}}</strong>{{if .CreateForm.CreatedURL}} — <a href="{{.CreateForm.CreatedURL}}" target="_blank" rel="noopener">開啟 Jira 原頁</a>{{end}}
+      </p>
+      {{end}}
+      {{if .CreateForm.Error}}
+      <p class="notice notice-err" role="alert">{{.CreateForm.Error}}</p>
+      {{end}}
+      {{if .CreateForm.IssueTypes}}
+      <form class="issue-type-form" method="get" action="/">
+        <label>票種
+          <select name="issue_type">
+            {{range .CreateForm.IssueTypes}}
+            <option value="{{.ID}}"{{if eq $.CreateForm.SelectedIssueType .ID}} selected{{end}}>{{.Name}}</option>
+            {{end}}
+          </select>
+        </label>
+        <button type="submit">切換票種</button>
+      </form>
+      {{if .CreateForm.SpecialRequiredFields}}
+      <div class="notice notice-err">
+        <p>此票種包含本工具未支援的特殊必填欄位：{{range $i, $name := .CreateForm.SpecialRequiredFields}}{{if $i}}、{{end}}{{$name}}{{end}}。</p>
+        {{if .CreateForm.JiraCreateURL}}<p><a href="{{.CreateForm.JiraCreateURL}}" target="_blank" rel="noopener">前往 Jira 原生畫面開票</a></p>{{end}}
+      </div>
+      {{else}}
+      <form method="post" action="/issues">
+        <input type="hidden" name="site_id" value="{{.CreateForm.SiteID}}">
+        <input type="hidden" name="project_id" value="{{.CreateForm.ProjectID}}">
+        <input type="hidden" name="issue_type" value="{{.CreateForm.SelectedIssueType}}">
+        {{if .CreateForm.HasSummary}}
+        <label>標題
+          <input type="text" name="summary" value="{{.CreateForm.Summary}}"{{if .CreateForm.SummaryRequired}} required{{end}}>
+        </label>
+        {{end}}
+        {{if .CreateForm.HasDescription}}
+        <label>描述（純文字）
+          <textarea name="description" rows="4">{{.CreateForm.Description}}</textarea>
+        </label>
+        {{end}}
+        {{if .CreateForm.HasAssignee}}
+        <label>負責人
+          <select name="assignee">
+            <option value="">未指派</option>
+            {{range .CreateForm.Assignees}}
+            <option value="{{.AccountID}}"{{if eq $.CreateForm.Assignee .AccountID}} selected{{end}}>{{.DisplayName}}</option>
+            {{end}}
+          </select>
+        </label>
+        {{end}}
+        {{if .CreateForm.HasPriority}}
+        <label>優先級
+          <select name="priority">
+            <option value="">預設</option>
+            {{range .CreateForm.Priorities}}
+            <option value="{{.ID}}"{{if eq $.CreateForm.Priority .ID}} selected{{end}}>{{.Name}}</option>
+            {{end}}
+          </select>
+        </label>
+        {{end}}
+        {{if .CreateForm.HasStoryPoints}}
+        <label>點數
+          <input type="number" step="any" name="story_points" value="{{.CreateForm.StoryPoints}}">
+        </label>
+        {{end}}
+        <div><button type="submit">建立 Issue</button></div>
+      </form>
+      {{end}}
+      {{end}}
+    </section>
     {{end}}
     {{else}}<p>沒有可用的 Jira 站台。</p><a href="/login">重新授權</a>{{end}}
     {{else}}<a href="/login">以 Atlassian 帳號登入</a>{{end}}

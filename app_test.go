@@ -567,3 +567,257 @@ func TestSiteSwitchSurfacesBoardFetchError(t *testing.T) {
 		t.Fatalf("expected 502 board error with Site A cleared from Site B, got status %d:\n%s", resp.StatusCode, body)
 	}
 }
+
+func TestCreateUnscheduledIssueWithoutBoard(t *testing.T) {
+	var createdSite string
+	var createdBody map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes":
+			fmt.Fprint(w, `{"issueTypes":[{"id":"10001","name":"Story","subtask":false},{"id":"10002","name":"Sub-task","subtask":true}]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes/10001":
+			fmt.Fprint(w, `{"fields":[
+				{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string","system":"summary"}},
+				{"fieldId":"description","name":"Description","required":false,"schema":{"type":"doc","system":"description"}},
+				{"fieldId":"assignee","name":"Assignee","required":false,"schema":{"type":"user","system":"assignee"}},
+				{"fieldId":"priority","name":"Priority","required":false,"schema":{"type":"priority","system":"priority"},"allowedValues":[{"id":"2","name":"High"},{"id":"3","name":"Medium"}]},
+				{"fieldId":"customfield_10016","name":"Story Points","required":false,"schema":{"type":"number","custom":"com.atlassian.jira.plugin.system.customfieldtypes:float"}}
+			]}`)
+		case "/ex/jira/site-a/rest/api/3/user/assignable/search":
+			fmt.Fprint(w, `[{"accountId":"u-1","displayName":"Alice"}]`)
+		case "/ex/jira/site-a/rest/api/3/issue":
+			if r.Method != "POST" {
+				http.Error(w, "method not allowed", 405)
+				return
+			}
+			createdSite = "site-a"
+			if err := json.NewDecoder(r.Body).Decode(&createdBody); err != nil {
+				http.Error(w, "bad json", 400)
+				return
+			}
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"id":"999","key":"ALP-42"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+
+	// Select site and project, leave board unselected
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+
+	homeBody := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(homeBody, "尚未選擇 Board") || !strings.Contains(homeBody, "Story") || !strings.Contains(homeBody, "Alice") || !strings.Contains(homeBody, "High") {
+		t.Fatalf("expected create form with issue type and fields while board unselected, got:\n%s", homeBody)
+	}
+	if strings.Contains(homeBody, "Sub-task") {
+		t.Fatalf("subtask issue type should not be offered:\n%s", homeBody)
+	}
+
+	// Create an unscheduled issue
+	resp := postForm(t, app, "/issues", url.Values{
+		"site_id":      {"site-a"},
+		"project_id":   {"100"},
+		"issue_type":   {"10001"},
+		"summary":      {"Fix login redirect"},
+		"description":  {"Line 1\nLine 2"},
+		"assignee":     {"u-1"},
+		"priority":     {"2"},
+		"story_points": {"5"},
+	}, sess)
+	body := readBody(t, resp)
+	if resp.StatusCode != 200 || !strings.Contains(body, "ALP-42") || !strings.Contains(body, `href="https://alpha.atlassian.net/browse/ALP-42"`) {
+		t.Fatalf("expected created issue key and Jira link, got status %d:\n%s", resp.StatusCode, body)
+	}
+
+	if createdSite != "site-a" || createdBody == nil {
+		t.Fatalf("expected POST to site-a issue endpoint, got site=%q body=%v", createdSite, createdBody)
+	}
+	fields, _ := createdBody["fields"].(map[string]any)
+	proj, _ := fields["project"].(map[string]any)
+	it, _ := fields["issuetype"].(map[string]any)
+	assignee, _ := fields["assignee"].(map[string]any)
+	priority, _ := fields["priority"].(map[string]any)
+	if proj["id"] != "100" || it["id"] != "10001" || fields["summary"] != "Fix login redirect" || assignee["accountId"] != "u-1" || priority["id"] != "2" || fields["customfield_10016"] != float64(5) {
+		t.Fatalf("unexpected Jira create payload fields: %#v", fields)
+	}
+	if _, hasDesc := fields["description"].(map[string]any); !hasDesc {
+		t.Fatalf("expected ADF description object, got: %#v", fields["description"])
+	}
+}
+
+func TestCreateFormRespectsIssueTypeFieldsAndSpecialRequiredFields(t *testing.T) {
+	var createdFields map[string]any
+	createCalls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes":
+			fmt.Fprint(w, `{"issueTypes":[{"id":"10003","name":"Bug","subtask":false},{"id":"10004","name":"Incident","subtask":false}]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes/10003":
+			fmt.Fprint(w, `{"fields":[
+				{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string","system":"summary"}},
+				{"fieldId":"priority","name":"Priority","required":false,"schema":{"type":"priority","system":"priority"},"allowedValues":[{"id":"1","name":"Highest"}]}
+			]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes/10004":
+			fmt.Fprint(w, `{"fields":[
+				{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string","system":"summary"}},
+				{"fieldId":"customfield_99999","name":"Root Cause","required":true,"hasDefaultValue":false,"schema":{"type":"string"}}
+			]}`)
+		case "/ex/jira/site-a/rest/api/3/issue":
+			createCalls++
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			createdFields, _ = payload["fields"].(map[string]any)
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"id":"1000","key":"ALP-43"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+
+	// Bug omits description and story_points in UI and strips them on submit
+	bugPage := readBody(t, visit(t, app, "/?issue_type=10003", sess))
+	if strings.Contains(bugPage, `name="story_points"`) || strings.Contains(bugPage, `name="description"`) {
+		t.Fatalf("Bug form should not render unavailable fields:\n%s", bugPage)
+	}
+	resp := postForm(t, app, "/issues", url.Values{
+		"site_id":      {"site-a"},
+		"project_id":   {"100"},
+		"issue_type":   {"10003"},
+		"summary":      {"Crash on empty input"},
+		"description":  {"should be ignored"},
+		"story_points": {"8"},
+		"priority":     {"1"},
+	}, sess)
+	if resp.StatusCode != 200 || createCalls != 1 {
+		t.Fatalf("expected Bug create success, got status %d calls %d", resp.StatusCode, createCalls)
+	}
+	if _, hasDesc := createdFields["description"]; hasDesc {
+		t.Fatalf("unsupported description should not be sent to Jira: %#v", createdFields)
+	}
+	if _, hasPts := createdFields["customfield_10016"]; hasPts {
+		t.Fatalf("unsupported story points should not be sent to Jira: %#v", createdFields)
+	}
+
+	// Incident with special required field shows Jira create link and blocks direct submit
+	incPage := readBody(t, visit(t, app, "/?issue_type=10004", sess))
+	if !strings.Contains(incPage, "Root Cause") || !strings.Contains(incPage, `href="https://alpha.atlassian.net/secure/CreateIssue!default.jspa"`) {
+		t.Fatalf("expected special required field notice and Jira create link, got:\n%s", incPage)
+	}
+	resp = postForm(t, app, "/issues", url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+		"issue_type": {"10004"},
+		"summary":    {"Outage"},
+	}, sess)
+	if resp.StatusCode != 400 || createCalls != 1 {
+		t.Fatalf("expected 400 without calling Jira for special required fields, got status %d calls %d", resp.StatusCode, createCalls)
+	}
+}
+
+func TestCreateIssueRejectsOutOfScopeAndSurfacesJiraErrors(t *testing.T) {
+	writeCalls := 0
+	jiraStatus := 400
+	jiraResp := `{"errors":{"summary":"Summary is too long"}}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]},{"id":"site-b","name":"Beta Site","url":"https://beta.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes":
+			fmt.Fprint(w, `{"issueTypes":[{"id":"10001","name":"Story","subtask":false}]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes/10001":
+			fmt.Fprint(w, `{"fields":[{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string","system":"summary"}}]}`)
+		case "/ex/jira/site-a/rest/api/3/issue", "/ex/jira/site-b/rest/api/3/issue":
+			writeCalls++
+			w.WriteHeader(jiraStatus)
+			fmt.Fprint(w, jiraResp)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+
+	// Out-of-scope site or project must not send any write to Jira
+	for _, form := range []url.Values{
+		{"site_id": {"site-b"}, "project_id": {"100"}, "issue_type": {"10001"}, "summary": {"Bad site"}},
+		{"site_id": {"site-a"}, "project_id": {"999"}, "issue_type": {"10001"}, "summary": {"Bad project"}},
+		{"site_id": {"site-a"}, "project_id": {"100"}, "issue_type": {"99999"}, "summary": {"Bad type"}},
+	} {
+		resp := postForm(t, app, "/issues", form, sess)
+		if resp.StatusCode != 400 {
+			t.Fatalf("expected 400 for %v, got %d", form, resp.StatusCode)
+		}
+	}
+	if writeCalls != 0 {
+		t.Fatalf("expected zero Jira writes for out-of-scope submits, got %d", writeCalls)
+	}
+
+	// Jira 400 field error surfaces on form without showing success
+	resp := postForm(t, app, "/issues", url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+		"issue_type": {"10001"},
+		"summary":    {"Too long summary"},
+	}, sess)
+	body := readBody(t, resp)
+	if resp.StatusCode != 400 || !strings.Contains(body, "Summary is too long") || !strings.Contains(body, "Too long summary") || strings.Contains(body, "已建立") {
+		t.Fatalf("expected Jira 400 error on form without success, got status %d:\n%s", resp.StatusCode, body)
+	}
+
+	// Jira 403 permission error surfaces on form without showing success
+	jiraStatus = 403
+	jiraResp = `{"errorMessages":["You do not have permission to create issues in this project."]}`
+	resp = postForm(t, app, "/issues", url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+		"issue_type": {"10001"},
+		"summary":    {"No permission"},
+	}, sess)
+	body = readBody(t, resp)
+	if resp.StatusCode != 403 || !strings.Contains(body, "You do not have permission") || strings.Contains(body, "已建立") {
+		t.Fatalf("expected Jira 403 error on form without success, got status %d:\n%s", resp.StatusCode, body)
+	}
+}

@@ -15,7 +15,7 @@ import (
 )
 
 const jiraScope = "read:jira-work"
-const oauthScope = "read:me read:jira-work read:project:jira read:board-scope:jira-software"
+const oauthScope = "read:me read:jira-work read:jira-user write:jira-work read:project:jira read:board-scope:jira-software"
 
 type provider struct {
 	clientID, secret       string
@@ -27,6 +27,7 @@ type provider struct {
 type site struct {
 	ID     string
 	Name   string
+	URL    string
 	Scopes []string
 }
 
@@ -40,6 +41,49 @@ type board struct {
 	ID   int    `json:"id"`
 	Name string `json:"name"`
 	Type string `json:"type"`
+}
+
+type issueType struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Subtask bool   `json:"subtask"`
+}
+
+type priorityOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type assignableUser struct {
+	AccountID   string `json:"accountId"`
+	DisplayName string `json:"displayName"`
+}
+
+type createFieldMeta struct {
+	FieldID         string `json:"fieldId"`
+	Name            string `json:"name"`
+	Required        bool   `json:"required"`
+	HasDefaultValue bool   `json:"hasDefaultValue"`
+	Schema          struct {
+		Type   string `json:"type"`
+		System string `json:"system"`
+		Custom string `json:"custom"`
+	} `json:"schema"`
+	AllowedValues []priorityOption `json:"allowedValues"`
+}
+
+type createdIssue struct {
+	ID  string `json:"id"`
+	Key string `json:"key"`
+}
+
+type jiraError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e jiraError) Error() string {
+	return e.Message
 }
 
 func (p provider) authorize(ctx context.Context, code string) (session, error) {
@@ -152,8 +196,126 @@ func (p provider) readJSON(req *http.Request, out any) error {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Atlassian returned HTTP %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return parseJiraError(resp)
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func parseJiraError(resp *http.Response) error {
+	var body struct {
+		ErrorMessages []string          `json:"errorMessages"`
+		Errors        map[string]string `json:"errors"`
+	}
+	var parts []string
+	if json.NewDecoder(resp.Body).Decode(&body) == nil {
+		parts = append(parts, body.ErrorMessages...)
+		for k, v := range body.Errors {
+			parts = append(parts, fmt.Sprintf("%s: %s", k, v))
+		}
+	}
+	slices.Sort(parts)
+	msg := strings.Join(parts, "；")
+	if msg == "" {
+		msg = fmt.Sprintf("Jira 回傳 HTTP %d", resp.StatusCode)
+	}
+	return jiraError{StatusCode: resp.StatusCode, Message: msg}
+}
+
+func (p provider) issueTypes(ctx context.Context, token, siteID, projectID string) ([]issueType, error) {
+	u := fmt.Sprintf("%s/%s/rest/api/3/issue/createmeta/%s/issuetypes", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), url.PathEscape(projectID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	var res struct {
+		IssueTypes []issueType `json:"issueTypes"`
+		Values     []issueType `json:"values"`
+	}
+	if err := p.readJSON(req, &res); err != nil {
+		return nil, err
+	}
+	items := res.IssueTypes
+	if len(items) == 0 {
+		items = res.Values
+	}
+	return slices.DeleteFunc(items, func(it issueType) bool { return it.ID == "" || it.Subtask }), nil
+}
+
+func (p provider) createFields(ctx context.Context, token, siteID, projectID, issueTypeID string) ([]createFieldMeta, error) {
+	u := fmt.Sprintf("%s/%s/rest/api/3/issue/createmeta/%s/issuetypes/%s", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), url.PathEscape(projectID), url.PathEscape(issueTypeID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	var res struct {
+		Fields []createFieldMeta `json:"fields"`
+		Values []createFieldMeta `json:"values"`
+	}
+	if err := p.readJSON(req, &res); err != nil {
+		return nil, err
+	}
+	if len(res.Fields) > 0 {
+		return res.Fields, nil
+	}
+	return res.Values, nil
+}
+
+func (p provider) assignableUsers(ctx context.Context, token, siteID, projectKey string) ([]assignableUser, error) {
+	q := url.Values{"project": {projectKey}}
+	u := fmt.Sprintf("%s/%s/rest/api/3/user/assignable/search?%s", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), q.Encode())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	var users []assignableUser
+	if err := p.readJSON(req, &users); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(users, func(u assignableUser) bool { return u.AccountID == "" }), nil
+}
+
+func (p provider) createIssue(ctx context.Context, token, siteID string, fields map[string]any) (createdIssue, error) {
+	payload, err := json.Marshal(map[string]any{"fields": fields})
+	if err != nil {
+		return createdIssue{}, err
+	}
+	u := fmt.Sprintf("%s/%s/rest/api/3/issue", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
+	if err != nil {
+		return createdIssue{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	var created createdIssue
+	if err := p.readJSON(req, &created); err != nil {
+		return createdIssue{}, err
+	}
+	if created.Key == "" {
+		return createdIssue{}, errors.New("missing created issue key")
+	}
+	return created, nil
+}
+
+func plainTextToADF(text string) map[string]any {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	content := make([]map[string]any, 0, len(lines))
+	for _, line := range lines {
+		if line == "" {
+			content = append(content, map[string]any{"type": "paragraph", "content": []map[string]any{}})
+			continue
+		}
+		content = append(content, map[string]any{
+			"type":    "paragraph",
+			"content": []map[string]any{{"type": "text", "text": line}},
+		})
+	}
+	return map[string]any{
+		"type":    "doc",
+		"version": 1,
+		"content": content,
+	}
 }

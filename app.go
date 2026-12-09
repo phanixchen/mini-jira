@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"embed"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -130,7 +132,33 @@ func (s *sessions) consume(key, state string) bool {
 	return true
 }
 
-func homeData(entry session, message string) fiber.Map {
+type createFormView struct {
+	SiteID                string
+	ProjectID             string
+	IssueTypes            []issueType
+	SelectedIssueType     string
+	HasSummary            bool
+	SummaryRequired       bool
+	HasDescription        bool
+	HasAssignee           bool
+	HasPriority           bool
+	HasStoryPoints        bool
+	StoryPointsFieldID    string
+	Priorities            []priorityOption
+	Assignees             []assignableUser
+	SpecialRequiredFields []string
+	JiraCreateURL         string
+	Summary               string
+	Description           string
+	Assignee              string
+	Priority              string
+	StoryPoints           string
+	Error                 string
+	CreatedKey            string
+	CreatedURL            string
+}
+
+func homeData(entry session, message string, createForm *createFormView) fiber.Map {
 	return fiber.Map{
 		"Message":        message,
 		"SignedIn":       entry.token != "",
@@ -140,7 +168,96 @@ func homeData(entry session, message string) fiber.Map {
 		"CurrentProject": entry.currentProject(),
 		"Boards":         entry.scope.boards,
 		"CurrentBoard":   entry.currentBoard(),
+		"CreateForm":     createForm,
 	}
+}
+
+func isStoryPointsField(f createFieldMeta) bool {
+	if f.Schema.Type != "number" {
+		return false
+	}
+	return strings.EqualFold(f.Name, "Story Points") || strings.EqualFold(f.Name, "Story point estimate")
+}
+
+func applyCreateMeta(form *createFormView, fields []createFieldMeta) {
+	for _, f := range fields {
+		switch {
+		case f.FieldID == "summary" || f.Schema.System == "summary":
+			form.HasSummary = true
+			form.SummaryRequired = f.Required
+		case f.FieldID == "description" || f.Schema.System == "description":
+			form.HasDescription = true
+		case f.FieldID == "assignee" || f.Schema.System == "assignee":
+			form.HasAssignee = true
+		case f.FieldID == "priority" || f.Schema.System == "priority":
+			form.HasPriority = true
+			form.Priorities = f.AllowedValues
+		case isStoryPointsField(f) && form.StoryPointsFieldID == "":
+			form.HasStoryPoints = true
+			form.StoryPointsFieldID = f.FieldID
+		case f.FieldID == "project" || f.FieldID == "issuetype":
+		default:
+			if f.Required && !f.HasDefaultValue {
+				name := f.Name
+				if name == "" {
+					name = f.FieldID
+				}
+				form.SpecialRequiredFields = append(form.SpecialRequiredFields, name)
+			}
+		}
+	}
+}
+
+func jiraURL(siteURL, path string) string {
+	base := strings.TrimRight(siteURL, "/")
+	if base == "" {
+		return ""
+	}
+	return base + path
+}
+
+func loadCreateForm(ctx context.Context, p provider, entry session, requestedIssueType string) *createFormView {
+	curSite := entry.currentSite()
+	curProj := entry.currentProject()
+	if curSite == nil || curProj == nil {
+		return nil
+	}
+	form := &createFormView{
+		SiteID:        curSite.ID,
+		ProjectID:     curProj.ID,
+		JiraCreateURL: jiraURL(curSite.URL, "/secure/CreateIssue!default.jspa"),
+	}
+	types, err := p.issueTypes(ctx, entry.token, curSite.ID, curProj.ID)
+	if err != nil {
+		form.Error = "無法載入此專案的票種設定。"
+		return form
+	}
+	form.IssueTypes = types
+	if len(types) == 0 {
+		return form
+	}
+	selected := types[0].ID
+	if requestedIssueType != "" {
+		for _, it := range types {
+			if it.ID == requestedIssueType {
+				selected = it.ID
+				break
+			}
+		}
+	}
+	form.SelectedIssueType = selected
+	fields, err := p.createFields(ctx, entry.token, curSite.ID, curProj.ID, selected)
+	if err != nil {
+		form.Error = "無法載入該票種的欄位設定。"
+		return form
+	}
+	applyCreateMeta(form, fields)
+	if form.HasAssignee && curProj.Key != "" {
+		if users, err := p.assignableUsers(ctx, entry.token, curSite.ID, curProj.Key); err == nil {
+			form.Assignees = users
+		}
+	}
+	return form
 }
 
 func restoreProjectScope(ctx context.Context, p provider, prefs *prefStore, accountID, token, siteID, projectID string) ([]board, int, error) {
@@ -201,7 +318,116 @@ func newApp(p provider, dataDir string) *fiber.App {
 	})
 	app.Get("/", func(c fiber.Ctx) error {
 		entry := store.current(c.Cookies(sessionCookie))
-		return c.Render("home", homeData(entry, ""))
+		form := loadCreateForm(c.Context(), p, entry, c.Query("issue_type"))
+		return c.Render("home", homeData(entry, "", form))
+	})
+	app.Post("/issues", func(c fiber.Ctx) error {
+		entry := store.current(c.Cookies(sessionCookie))
+		if entry.token == "" {
+			return c.Redirect().To("/")
+		}
+		curSite := entry.currentSite()
+		curProj := entry.currentProject()
+		if curSite == nil || curProj == nil {
+			return c.Status(400).Render("home", homeData(entry, "請先選擇站台與專案。", nil))
+		}
+		siteID := c.FormValue("site_id")
+		projectID := c.FormValue("project_id")
+		issueTypeID := c.FormValue("issue_type")
+		if siteID != curSite.ID || projectID != curProj.ID {
+			form := loadCreateForm(c.Context(), p, entry, issueTypeID)
+			if form != nil {
+				form.Error = "提交目標與目前選定的站台或專案不符，未送出變更。"
+			}
+			return c.Status(400).Render("home", homeData(entry, "", form))
+		}
+		form := loadCreateForm(c.Context(), p, entry, issueTypeID)
+		if form == nil {
+			return c.Status(400).Render("home", homeData(entry, "請先選擇站台與專案。", nil))
+		}
+		form.Summary = c.FormValue("summary")
+		form.Description = c.FormValue("description")
+		form.Assignee = c.FormValue("assignee")
+		form.Priority = c.FormValue("priority")
+		form.StoryPoints = c.FormValue("story_points")
+		if form.Error != "" {
+			return c.Status(502).Render("home", homeData(entry, "", form))
+		}
+		if issueTypeID == "" || form.SelectedIssueType != issueTypeID {
+			form.Error = "無效的票種選擇。"
+			return c.Status(400).Render("home", homeData(entry, "", form))
+		}
+		if len(form.SpecialRequiredFields) > 0 {
+			form.Error = "此票種包含特殊必填欄位，請使用 Jira 原生畫面開票。"
+			return c.Status(400).Render("home", homeData(entry, "", form))
+		}
+		fields := map[string]any{
+			"project":   map[string]string{"id": curProj.ID},
+			"issuetype": map[string]string{"id": issueTypeID},
+		}
+		if form.HasSummary {
+			summary := strings.TrimSpace(form.Summary)
+			if form.SummaryRequired && summary == "" {
+				form.Error = "請輸入標題。"
+				return c.Status(400).Render("home", homeData(entry, "", form))
+			}
+			if summary != "" {
+				fields["summary"] = summary
+			}
+		}
+		if form.HasDescription && strings.TrimSpace(form.Description) != "" {
+			fields["description"] = plainTextToADF(form.Description)
+		}
+		if form.HasAssignee && strings.TrimSpace(form.Assignee) != "" {
+			fields["assignee"] = map[string]string{"accountId": strings.TrimSpace(form.Assignee)}
+		}
+		if form.HasPriority && strings.TrimSpace(form.Priority) != "" {
+			priorityID := strings.TrimSpace(form.Priority)
+			if len(form.Priorities) > 0 {
+				valid := false
+				for _, opt := range form.Priorities {
+					if opt.ID == priorityID {
+						valid = true
+						break
+					}
+				}
+				if !valid {
+					form.Error = "無效的優先級選擇。"
+					return c.Status(400).Render("home", homeData(entry, "", form))
+				}
+			}
+			fields["priority"] = map[string]string{"id": priorityID}
+		}
+		if form.HasStoryPoints && strings.TrimSpace(form.StoryPoints) != "" {
+			pts, err := strconv.ParseFloat(strings.TrimSpace(form.StoryPoints), 64)
+			if err != nil {
+				form.Error = "點數必須為數字。"
+				return c.Status(400).Render("home", homeData(entry, "", form))
+			}
+			fields[form.StoryPointsFieldID] = pts
+		}
+		created, err := p.createIssue(c.Context(), entry.token, curSite.ID, fields)
+		if err != nil {
+			status := 502
+			var je jiraError
+			if errors.As(err, &je) {
+				if je.StatusCode == 400 || je.StatusCode == 403 {
+					status = je.StatusCode
+				}
+				form.Error = "建立失敗：" + je.Message
+			} else {
+				form.Error = "無法連線至 Jira 建立 issue。"
+			}
+			return c.Status(status).Render("home", homeData(entry, "", form))
+		}
+		form.CreatedKey = created.Key
+		form.CreatedURL = jiraURL(curSite.URL, "/browse/"+url.PathEscape(created.Key))
+		form.Summary = ""
+		form.Description = ""
+		form.Assignee = ""
+		form.Priority = ""
+		form.StoryPoints = ""
+		return c.Render("home", homeData(entry, "", form))
 	})
 	app.Post("/scope/site", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
@@ -211,20 +437,20 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		siteID := c.FormValue("site_id")
 		if findSite(entry.sites, siteID) == nil {
-			return c.Status(400).Render("home", homeData(entry, "無效的站台選擇。"))
+			return c.Status(400).Render("home", homeData(entry, "無效的站台選擇。", nil))
 		}
 		sc, boardErr, err := restoreSiteScope(c.Context(), p, prefs, entry.accountID, entry.token, siteID)
 		if err != nil {
-			return c.Status(502).Render("home", homeData(entry, "無法取得該站台的專案清單。"))
+			return c.Status(502).Render("home", homeData(entry, "無法取得該站台的專案清單。", nil))
 		}
 		if err := prefs.saveSite(entry.accountID, siteID); err != nil {
-			return c.Status(500).Render("home", homeData(entry, "無法保存站台偏好。"))
+			return c.Status(500).Render("home", homeData(entry, "無法保存站台偏好。", nil))
 		}
 		store.update(key, func(e *session) {
 			e.scope = sc
 		})
 		if boardErr != nil {
-			return c.Status(502).Render("home", homeData(store.current(key), "無法取得該專案的 Scrum Board 清單。"))
+			return c.Status(502).Render("home", homeData(store.current(key), "無法取得該專案的 Scrum Board 清單。", nil))
 		}
 		return c.Redirect().To("/")
 	})
@@ -235,18 +461,18 @@ func newApp(p provider, dataDir string) *fiber.App {
 			return c.Redirect().To("/")
 		}
 		if entry.currentSite() == nil {
-			return c.Status(400).Render("home", homeData(entry, "請先選擇站台。"))
+			return c.Status(400).Render("home", homeData(entry, "請先選擇站台。", nil))
 		}
 		projectID := c.FormValue("project_id")
 		if findProject(entry.scope.projects, projectID) == nil {
-			return c.Status(400).Render("home", homeData(entry, "無效的專案選擇。"))
+			return c.Status(400).Render("home", homeData(entry, "無效的專案選擇。", nil))
 		}
 		boards, boardID, err := restoreProjectScope(c.Context(), p, prefs, entry.accountID, entry.token, entry.scope.siteID, projectID)
 		if err != nil {
-			return c.Status(502).Render("home", homeData(entry, "無法取得該專案的 Scrum Board 清單。"))
+			return c.Status(502).Render("home", homeData(entry, "無法取得該專案的 Scrum Board 清單。", nil))
 		}
 		if err := prefs.saveProject(entry.accountID, entry.scope.siteID, projectID); err != nil {
-			return c.Status(500).Render("home", homeData(entry, "無法保存專案偏好。"))
+			return c.Status(500).Render("home", homeData(entry, "無法保存專案偏好。", nil))
 		}
 		store.update(key, func(e *session) {
 			e.scope.projectID = projectID
@@ -262,14 +488,14 @@ func newApp(p provider, dataDir string) *fiber.App {
 			return c.Redirect().To("/")
 		}
 		if entry.currentProject() == nil {
-			return c.Status(400).Render("home", homeData(entry, "請先選擇專案。"))
+			return c.Status(400).Render("home", homeData(entry, "請先選擇專案。", nil))
 		}
 		boardID, err := strconv.Atoi(c.FormValue("board_id"))
 		if err != nil || boardID <= 0 || findBoard(entry.scope.boards, boardID) == nil {
-			return c.Status(400).Render("home", homeData(entry, "無效的 Board 選擇。"))
+			return c.Status(400).Render("home", homeData(entry, "無效的 Board 選擇。", nil))
 		}
 		if err := prefs.saveBoard(entry.accountID, entry.scope.siteID, entry.scope.projectID, boardID); err != nil {
-			return c.Status(500).Render("home", homeData(entry, "無法保存 Board 偏好。"))
+			return c.Status(500).Render("home", homeData(entry, "無法保存 Board 偏好。", nil))
 		}
 		store.update(key, func(e *session) {
 			e.scope.boardID = boardID
