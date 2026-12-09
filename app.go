@@ -70,6 +70,8 @@ type pendingSwitch struct {
 	TargetLabel string
 }
 
+const createOriginBoard = "board"
+
 type pendingSprintRetry struct {
 	SiteID     string
 	ProjectID  string
@@ -77,6 +79,11 @@ type pendingSprintRetry struct {
 	IssueURL   string
 	SprintID   int
 	SprintName string
+	Error      string
+}
+
+func (r *pendingSprintRetry) matches(siteID, projectID, issueKey string, sprintID int) bool {
+	return r != nil && r.SiteID == siteID && r.ProjectID == projectID && r.IssueKey == issueKey && r.SprintID == sprintID
 }
 
 type session struct {
@@ -739,7 +746,7 @@ func loadCreateFormFrom(ctx context.Context, p provider, entry session, requeste
 		JiraCreateURL: jiraURL(curSite.URL, "/secure/CreateIssue!default.jspa"),
 		CreateFrom:    createFrom,
 		TargetSprint:  targetSprint,
-		AddToSprint:   createFrom == "board" && targetSprint != nil,
+		AddToSprint:   createFrom == createOriginBoard && targetSprint != nil,
 		PendingRetry:  entry.pendingSprintRetry,
 	}
 	if !slices.Contains(curSite.Scopes, jiraWriteScope) {
@@ -1546,13 +1553,13 @@ func newApp(p provider, dataDir string) *fiber.App {
 					IssueURL:   form.CreatedURL,
 					SprintID:   form.TargetSprint.ID,
 					SprintName: form.TargetSprint.Name,
+					Error:      msg,
 				}
 				store.update(key, func(e *session) {
 					e.pendingSprintRetry = retry
 				})
 				entry.pendingSprintRetry = retry
 				form.PendingRetry = retry
-				form.Error = msg
 				return renderHome(c, status, entry, "", form)
 			}
 			form.CreatedSprintName = form.TargetSprint.Name
@@ -1584,7 +1591,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			return renderHome(c, 400, entry, "", form)
 		}
 		sprintID, err := strconv.Atoi(strings.TrimSpace(c.FormValue("sprint_id")))
-		if c.FormValue("site_id") != retry.SiteID || c.FormValue("project_id") != retry.ProjectID || c.FormValue("issue_key") != retry.IssueKey || err != nil || sprintID != retry.SprintID || retry.SiteID != curSite.ID || retry.ProjectID != curProj.ID {
+		if err != nil || !retry.matches(c.FormValue("site_id"), c.FormValue("project_id"), c.FormValue("issue_key"), sprintID) || retry.SiteID != curSite.ID || retry.ProjectID != curProj.ID {
 			if form != nil {
 				form.Error = "重試目標與原建立的票或 Sprint 不符，未送出排程。"
 			}
@@ -1598,9 +1605,14 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		if err := p.addIssueToSprint(c.Context(), entry.token, retry.SiteID, retry.SprintID, retry.IssueKey); err != nil {
 			status, msg := jiraWriteError(err, "重試加入 Sprint 失敗：", "無法連線至 Jira 加入 Sprint。")
+			updated := *retry
+			updated.Error = msg
+			store.update(key, func(e *session) {
+				e.pendingSprintRetry = &updated
+			})
+			entry.pendingSprintRetry = &updated
 			if form != nil {
-				form.Error = msg
-				form.PendingRetry = retry
+				form.PendingRetry = &updated
 			}
 			return renderHome(c, status, entry, "", form)
 		}

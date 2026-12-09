@@ -2800,6 +2800,12 @@ func TestCreateIssuePartialFailureRetrySchedulesSameIssueWithoutDuplicate(t *tes
 		t.Fatalf("expected partial failure notice with key, link, sprint, error, and retry form, got %d:\n%s", resp.StatusCode, body)
 	}
 
+	// Step 1b: Reloading / while retry is pending still displays the failure reason and retry form
+	reloaded := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(reloaded, "ALP-60") || !strings.Contains(reloaded, "Sprint service temporarily down") || !strings.Contains(reloaded, `action="/issues/retry-sprint"`) {
+		t.Fatalf("expected persisted retry reason on reload, got:\n%s", reloaded)
+	}
+
 	// Step 2: Retry with mismatched key/sprint is rejected with 400
 	if bad := postForm(t, app, "/issues/retry-sprint", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "issue_key": {"ALP-99"}, "sprint_id": {"51"}}, sess); bad.StatusCode != 400 {
 		t.Fatalf("expected 400 for mismatched retry key, got %d", bad.StatusCode)
@@ -2822,5 +2828,89 @@ func TestCreateIssuePartialFailureRetrySchedulesSameIssueWithoutDuplicate(t *tes
 	}
 	if len(retriedIssues) != 2 || retriedIssues[0] != "ALP-60" || retriedIssues[1] != "ALP-60" {
 		t.Fatalf("expected both sprint attempts to target ALP-60, got %v", retriedIssues)
+	}
+}
+
+func TestCreateIssueWithZeroAndTwoActiveSprints(t *testing.T) {
+	sprintsJSON := `{"isLast":true,"values":[]}`
+	var sprint52Adds []string
+	createdCount := 0
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, sprintsJSON)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/52/issue":
+			fmt.Fprint(w, `{"total":0,"issues":[]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes":
+			fmt.Fprint(w, `{"issueTypes":[{"id":"10001","name":"Story","subtask":false}]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes/10001":
+			fmt.Fprint(w, `{"fields":[{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string","system":"summary"}}]}`)
+		case "/ex/jira/site-a/rest/api/3/issue":
+			createdCount++
+			w.WriteHeader(201)
+			fmt.Fprintf(w, `{"id":"%d","key":"ALP-%d"}`, 700+createdCount, 70+createdCount)
+		case "/ex/jira/site-a/rest/agile/1.0/sprint/52/issue":
+			var body struct {
+				Issues []string `json:"issues"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sprint52Adds = append(sprint52Adds, body.Issues...)
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// 0 active sprints -> no sprint checkbox, unscheduled issue creation succeeds
+	p0 := readBody(t, visit(t, app, "/?create_from=board", sess))
+	if !strings.Contains(p0, "目前無目標 Sprint") || strings.Contains(p0, `name="add_to_sprint"`) {
+		t.Fatalf("expected no target sprint when 0 active sprints:\n%s", p0)
+	}
+	if resp := postForm(t, app, "/issues", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "issue_type": {"10001"}, "summary": {"No sprint issue"}}, sess); resp.StatusCode != 200 || createdCount != 1 {
+		t.Fatalf("expected unscheduled create with 0 active sprints, status=%d created=%d", resp.StatusCode, createdCount)
+	}
+
+	// 2 active sprints unselected -> no target sprint until user selects Sprint 52 on board
+	sprintsJSON = `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"},{"id":52,"name":"Sprint 52","state":"active"}]}`
+	postForm(t, app, "/board/reload", nil, sess)
+	p2Unselected := readBody(t, visit(t, app, "/?create_from=board", sess))
+	if strings.Contains(p2Unselected, `name="add_to_sprint"`) {
+		t.Fatalf("expected no target sprint before selecting among 2 active sprints:\n%s", p2Unselected)
+	}
+
+	// Select Sprint 52 -> board create entry pre-selects Sprint 52 and schedules into Sprint 52
+	postForm(t, app, "/board/sprint", url.Values{"sprint_id": {"52"}}, sess)
+	p2Selected := readBody(t, visit(t, app, "/?create_from=board", sess))
+	if !strings.Contains(p2Selected, "加入目標 Sprint：Sprint 52") || !strings.Contains(p2Selected, `name="add_to_sprint" value="1" checked`) {
+		t.Fatalf("expected Sprint 52 pre-selected after choosing on board:\n%s", p2Selected)
+	}
+	resp := postForm(t, app, "/issues", url.Values{
+		"site_id":       {"site-a"},
+		"project_id":    {"100"},
+		"issue_type":    {"10001"},
+		"summary":       {"In Sprint 52"},
+		"add_to_sprint": {"1"},
+		"sprint_id":     {"52"},
+	}, sess)
+	if resp.StatusCode != 200 || len(sprint52Adds) != 1 || sprint52Adds[0] != "ALP-72" {
+		t.Fatalf("expected ALP-72 added to Sprint 52, status=%d adds=%v", resp.StatusCode, sprint52Adds)
 	}
 }
