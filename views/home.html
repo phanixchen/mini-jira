@@ -5,8 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mini Jira</title>
   <style>
-    body { margin: 3rem auto; padding: 0 1rem; max-width: 36rem; font: 1rem/1.6 system-ui, sans-serif; color: #202e38; }
+    body { margin: 2rem auto; padding: 0 1rem; max-width: 56rem; font: 1rem/1.6 system-ui, sans-serif; color: #202e38; }
     a { color: #174e81; }
+    .scope-bar { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 1.5rem; }
+    .scope-bar form { display: flex; gap: 0.5rem; align-items: end; }
+    .scope-bar label { display: flex; flex-direction: column; font-size: 0.875rem; font-weight: 600; }
+    .scope-summary { margin: 0 0 1rem; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -14,8 +18,55 @@
     <h1>Mini Jira</h1>
     {{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
     {{if .SignedIn}}
-    <h2>可用的 Jira 站台</h2>
-    {{if .Sites}}<ul>{{range .Sites}}<li>{{.Name}}</li>{{end}}</ul>
+    {{if .Sites}}
+    <p class="scope-summary">
+      目前範圍：
+      <span>{{if .CurrentSite}}{{.CurrentSite.Name}}{{else}}尚未選擇站台{{end}}</span> /
+      <span>{{if .CurrentProject}}{{.CurrentProject.Name}}{{else}}尚未選擇專案{{end}}</span> /
+      <span>{{if .CurrentBoard}}{{.CurrentBoard.Name}}{{else}}尚未選擇 Board{{end}}</span>
+    </p>
+    <nav class="scope-bar" aria-label="工作範圍選擇">
+      <form method="post" action="/scope/site">
+        <label>站台
+          <select name="site_id">
+            <option value="">選擇站台</option>
+            {{range .Sites}}
+            <option value="{{.ID}}"{{if and $.CurrentSite (eq $.CurrentSite.ID .ID)}} selected{{end}}>{{.Name}}</option>
+            {{end}}
+          </select>
+        </label>
+        <button type="submit">切換站台</button>
+      </form>
+      {{if .CurrentSite}}
+      <form method="post" action="/scope/project">
+        <label>專案
+          <select name="project_id">
+            <option value="">選擇專案</option>
+            {{range .Projects}}
+            <option value="{{.ID}}"{{if and $.CurrentProject (eq $.CurrentProject.ID .ID)}} selected{{end}}>{{.Name}} ({{.Key}})</option>
+            {{end}}
+          </select>
+        </label>
+        <button type="submit">切換專案</button>
+      </form>
+      {{end}}
+      {{if .CurrentProject}}
+      <form method="post" action="/scope/board">
+        <label>Scrum Board
+          <select name="board_id">
+            <option value="">選擇 Board</option>
+            {{range .Boards}}
+            <option value="{{.ID}}"{{if and $.CurrentBoard (eq $.CurrentBoard.ID .ID)}} selected{{end}}>{{.Name}}</option>
+            {{end}}
+          </select>
+        </label>
+        <button type="submit">切換 Board</button>
+      </form>
+      {{end}}
+    </nav>
+    {{if and .CurrentProject (not .CurrentBoard)}}
+    <p>已選擇專案，請選擇常用的 Scrum Board 以檢視看板與查詢。</p>
+    {{end}}
     {{else}}<p>沒有可用的 Jira 站台。</p><a href="/login">重新授權</a>{{end}}
     {{else}}<a href="/login">以 Atlassian 帳號登入</a>{{end}}
   </main>
