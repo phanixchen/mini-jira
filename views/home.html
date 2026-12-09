@@ -354,13 +354,14 @@
         e.preventDefault();
         fetch(link.getAttribute("href"), { headers: { "X-Mini-Jira-Drawer": "1" } })
           .then(function (r) { return r.text(); })
-          .then(function (html) { drawer.innerHTML = html; });
+          .then(function (html) { drawer.innerHTML = html; })
+          .catch(function () { drawer.innerHTML = '<div class="drawer-inner"><p class="notice notice-err" role="alert">無法載入票券側欄，請稍後再試。</p></div>'; });
       });
       drawer.addEventListener("submit", function (e) {
         if (!e.target.matches("form[data-close-drawer]")) return;
         e.preventDefault();
         fetch("/drawer/close", { method: "POST", headers: { "X-Mini-Jira-Drawer": "1" } })
-          .then(function () { drawer.innerHTML = ""; });
+          .then(function (r) { if (r.ok) drawer.innerHTML = ""; });
       });
     })();
   </script>

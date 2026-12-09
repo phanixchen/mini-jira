@@ -699,23 +699,7 @@ func (p provider) searchIssues(ctx context.Context, token string, req searchRequ
 		if id := nestedString(issue.Fields, "project", "id"); id != "" && id != req.projectID {
 			continue
 		}
-		summary, _ := issue.Fields["summary"].(string)
-		status := nestedString(issue.Fields, "status", "name")
-		if status == "" {
-			status = "未分類"
-		}
-		assignee := nestedString(issue.Fields, "assignee", "displayName")
-		if assignee == "" {
-			assignee = "未指派"
-		}
-		rows = append(rows, searchRow{
-			Key:      issue.Key,
-			Summary:  summary,
-			Status:   status,
-			Assignee: assignee,
-			Sprint:   extractSprintName(issue.Fields[sprintField]),
-			URL:      jiraURL(req.siteURL, "/browse/"+url.PathEscape(issue.Key)),
-		})
+		rows = append(rows, extractSearchRow(issue.Fields, issue.Key, req.siteURL, sprintField))
 	}
 	isLast := res.NextPageToken == ""
 	if res.IsLast != nil {
@@ -738,6 +722,15 @@ func extractADFText(raw any) (string, bool) {
 	var lines []string
 	rich := false
 	var walk func(node any, prefix string) string
+	joinChildren := func(m map[string]any, prefix string) string {
+		var buf strings.Builder
+		if content, ok := m["content"].([]any); ok {
+			for _, child := range content {
+				buf.WriteString(walk(child, prefix))
+			}
+		}
+		return buf.String()
+	}
 	walk = func(node any, prefix string) string {
 		m, ok := node.(map[string]any)
 		if !ok {
@@ -755,95 +748,80 @@ func extractADFText(raw any) (string, bool) {
 			return "\n"
 		case "mention":
 			rich = true
-			if attrs, ok := m["attrs"].(map[string]any); ok {
-				if text, ok := attrs["text"].(string); ok {
-					return text
-				}
+			if text := nestedString(m, "attrs", "text"); text != "" {
+				return text
 			}
 			return "@user"
 		case "inlineCard":
 			rich = true
-			if attrs, ok := m["attrs"].(map[string]any); ok {
-				if u, ok := attrs["url"].(string); ok {
-					return u
-				}
-			}
-			return ""
+			return nestedString(m, "attrs", "url")
 		case "emoji":
 			rich = true
-			if attrs, ok := m["attrs"].(map[string]any); ok {
-				if text, ok := attrs["text"].(string); ok {
-					return text
-				}
-			}
-			return ""
-		case "doc":
-			if content, ok := m["content"].([]any); ok {
-				for _, child := range content {
-					walk(child, "")
-				}
-			}
+			return nestedString(m, "attrs", "text")
+		case "doc", "listItem":
+			joinChildren(m, prefix)
 		case "paragraph":
-			var buf strings.Builder
-			if content, ok := m["content"].([]any); ok {
-				for _, child := range content {
-					buf.WriteString(walk(child, ""))
-				}
-			}
-			lines = append(lines, prefix+buf.String())
+			lines = append(lines, prefix+joinChildren(m, ""))
 		case "heading":
 			rich = true
-			var buf strings.Builder
-			if content, ok := m["content"].([]any); ok {
-				for _, child := range content {
-					buf.WriteString(walk(child, ""))
-				}
-			}
-			lines = append(lines, buf.String())
-		case "bulletList", "orderedList":
+			lines = append(lines, "# "+joinChildren(m, ""))
+		case "bulletList":
+			rich = true
+			joinChildren(m, "- ")
+		case "orderedList":
 			rich = true
 			if content, ok := m["content"].([]any); ok {
-				for _, child := range content {
-					walk(child, "- ")
+				for i, child := range content {
+					walk(child, fmt.Sprintf("%d. ", i+1))
 				}
 			}
-		case "listItem":
-			if content, ok := m["content"].([]any); ok {
-				for _, child := range content {
-					walk(child, prefix)
-				}
-			}
-		case "codeBlock", "blockquote", "panel":
+		case "codeBlock":
 			rich = true
-			if content, ok := m["content"].([]any); ok {
-				var buf strings.Builder
-				for _, child := range content {
-					buf.WriteString(walk(child, ""))
-				}
-				if s := buf.String(); s != "" {
-					lines = append(lines, s)
-				}
+			if s := joinChildren(m, ""); s != "" {
+				lines = append(lines, "```\n"+s+"\n```")
 			}
-		case "table", "mediaSingle", "media", "rule":
+		case "blockquote", "panel":
 			rich = true
-			if content, ok := m["content"].([]any); ok {
-				for _, child := range content {
-					walk(child, "")
-				}
+			if s := joinChildren(m, ""); s != "" {
+				lines = append(lines, "> "+s)
 			}
+		case "table":
+			rich = true
+			lines = append(lines, "[表格內容]")
+			joinChildren(m, "")
+		case "mediaSingle", "media":
+			rich = true
+			lines = append(lines, "[媒體／附件]")
+		case "rule":
+			rich = true
+			lines = append(lines, "---")
 		default:
-			if content, ok := m["content"].([]any); ok {
-				var buf strings.Builder
-				for _, child := range content {
-					buf.WriteString(walk(child, prefix))
-				}
-				return buf.String()
-			}
+			return joinChildren(m, prefix)
 		}
 		return ""
 	}
 	walk(raw, "")
 	return strings.TrimSpace(strings.Join(lines, "\n")), rich
+}
+
+func extractSearchRow(fields map[string]any, key, siteURL, sprintField string) searchRow {
+	summary, _ := fields["summary"].(string)
+	status := nestedString(fields, "status", "name")
+	if status == "" {
+		status = "未分類"
+	}
+	assignee := nestedString(fields, "assignee", "displayName")
+	if assignee == "" {
+		assignee = "未指派"
+	}
+	return searchRow{
+		Key:      key,
+		Summary:  summary,
+		Status:   status,
+		Assignee: assignee,
+		Sprint:   extractSprintName(fields[sprintField]),
+		URL:      jiraURL(siteURL, "/browse/"+url.PathEscape(key)),
+	}
 }
 
 func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQuery) (issueDetail, error) {
@@ -855,22 +833,15 @@ func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQu
 	if err := p.getJiraJSON(ctx, token, q.siteID, path, &res); err != nil {
 		return issueDetail{}, err
 	}
-	if id := nestedString(res.Fields, "project", "id"); id != "" && id != q.projectID {
+	if nestedString(res.Fields, "project", "id") != q.projectID {
 		return issueDetail{}, errCrossProjectIssue
 	}
 	key := res.Key
 	if key == "" {
 		key = q.issueKey
 	}
-	summary, _ := res.Fields["summary"].(string)
-	status := nestedString(res.Fields, "status", "name")
-	if status == "" {
-		status = "未分類"
-	}
-	assignee := nestedString(res.Fields, "assignee", "displayName")
-	if assignee == "" {
-		assignee = "未指派"
-	}
+	sprintField := p.sprintFieldID(ctx, token, q.siteID)
+	base := extractSearchRow(res.Fields, key, q.siteURL, sprintField)
 	priority := nestedString(res.Fields, "priority", "name")
 	if priority == "" {
 		priority = "未設定"
@@ -883,19 +854,18 @@ func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQu
 	if num, ok := res.Fields[pointsField].(float64); ok {
 		points = strconv.FormatFloat(num, 'f', -1, 64)
 	}
-	sprintField := p.sprintFieldID(ctx, token, q.siteID)
 	desc, rich := extractADFText(res.Fields["description"])
 	return issueDetail{
-		Key:           key,
-		Summary:       summary,
-		Status:        status,
-		Assignee:      assignee,
+		Key:           base.Key,
+		Summary:       base.Summary,
+		Status:        base.Status,
+		Assignee:      base.Assignee,
 		Priority:      priority,
 		Points:        points,
-		Sprint:        extractSprintName(res.Fields[sprintField]),
+		Sprint:        base.Sprint,
 		Description:   desc,
 		HasRichFormat: rich,
-		URL:           jiraURL(q.siteURL, "/browse/"+url.PathEscape(key)),
+		URL:           base.URL,
 	}, nil
 }
 

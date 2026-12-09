@@ -1799,6 +1799,10 @@ func TestIssueDrawerBlocksCrossProjectAndHandlesErrors(t *testing.T) {
 			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
 		case "/ex/jira/site-a/rest/api/3/issue/OTH-9":
 			fmt.Fprint(w, `{"key":"OTH-9","fields":{"summary":"Secret other project","project":{"id":"200"},"description":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Confidential"}]}]}}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-NOPROJ":
+			fmt.Fprint(w, `{"key":"ALP-NOPROJ","fields":{"summary":"Missing project id"}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-1":
+			fmt.Fprint(w, `{"key":"ALP-1","fields":{"summary":"Valid issue 1","project":{"id":"100"}}}`)
 		case "/ex/jira/site-a/rest/api/3/issue/ALP-404":
 			http.Error(w, `{"errorMessages":["Issue does not exist"]}`, 404)
 		default:
@@ -1813,18 +1817,29 @@ func TestIssueDrawerBlocksCrossProjectAndHandlesErrors(t *testing.T) {
 	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
 	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
 
-	// Cross-project issue must be blocked with 403 and never leak content
-	req := httptest.NewRequest("GET", "/issues/OTH-9", nil)
-	req.Header.Set("X-Mini-Jira-Drawer", "1")
-	req.AddCookie(sess)
-	resp, err := app.Test(req)
-	if err != nil {
-		t.Fatal(err)
+	// Open a valid issue first, then fail on switching to another -> stale issue must not resurrect on GET /
+	visit(t, app, "/issues/ALP-1", sess)
+
+	// Cross-project issue and missing project.id both fail closed with 403 and never leak content
+	for _, key := range []string{"OTH-9", "ALP-NOPROJ"} {
+		req := httptest.NewRequest("GET", "/issues/"+key, nil)
+		req.Header.Set("X-Mini-Jira-Drawer", "1")
+		req.AddCookie(sess)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := readBody(t, resp)
+		resp.Body.Close()
+		if resp.StatusCode != 403 || !strings.Contains(body, "不屬於目前選定的專案") || strings.Contains(body, "Secret other project") || strings.Contains(body, "Missing project id") {
+			t.Fatalf("expected 403 blocking %s, got %d:\n%s", key, resp.StatusCode, body)
+		}
 	}
-	defer resp.Body.Close()
-	body := readBody(t, resp)
-	if resp.StatusCode != 403 || !strings.Contains(body, "不屬於目前選定的專案") || strings.Contains(body, "Secret other project") || strings.Contains(body, "Confidential") {
-		t.Fatalf("expected 403 blocking cross-project issue, got %d:\n%s", resp.StatusCode, body)
+
+	// Revisiting / after failed switch must NOT resurrect ALP-1 in the drawer
+	homeAfterFail := readBody(t, visit(t, app, "/", sess))
+	if strings.Contains(homeAfterFail, "Valid issue 1") {
+		t.Fatalf("stale drawer issue should be cleared after failed switch:\n%s", homeAfterFail)
 	}
 
 	// Missing issue returns 404 with clean error notice
@@ -1832,5 +1847,18 @@ func TestIssueDrawerBlocksCrossProjectAndHandlesErrors(t *testing.T) {
 	body404 := readBody(t, resp404)
 	if resp404.StatusCode != 404 || !strings.Contains(body404, "無法讀取票券內容") {
 		t.Fatalf("expected 404 for missing issue, got %d:\n%s", resp404.StatusCode, body404)
+	}
+
+	// Unauthenticated drawer fragment request returns 401 instead of redirecting to full home HTML
+	unauthReq := httptest.NewRequest("GET", "/issues/ALP-1", nil)
+	unauthReq.Header.Set("X-Mini-Jira-Drawer", "1")
+	unauthResp, err := app.Test(unauthReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unauthResp.Body.Close()
+	unauthBody := readBody(t, unauthResp)
+	if unauthResp.StatusCode != 401 || !strings.Contains(unauthBody, "登入已過期") {
+		t.Fatalf("expected 401 drawer error for expired session, got %d:\n%s", unauthResp.StatusCode, unauthBody)
 	}
 }

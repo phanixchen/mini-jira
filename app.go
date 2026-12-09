@@ -27,6 +27,11 @@ const baseURL = "http://localhost:" + port
 const callbackPath = "/oauth/callback"
 const callbackURL = baseURL + callbackPath
 const sessionCookie = "mini_jira_session"
+const drawerHeader = "X-Mini-Jira-Drawer"
+
+func isDrawerRequest(c fiber.Ctx) bool {
+	return c.Get(drawerHeader) == "1"
+}
 
 type scope struct {
 	siteID    string
@@ -92,6 +97,12 @@ func findBoard(boards []board, id int) *board {
 func (e session) currentSite() *site       { return findSite(e.sites, e.scope.siteID) }
 func (e session) currentProject() *project { return findProject(e.scope.projects, e.scope.projectID) }
 func (e session) currentBoard() *board     { return findBoard(e.scope.boards, e.scope.boardID) }
+
+func (e *session) clearViews() {
+	e.board = boardView{}
+	e.search = searchView{}
+	e.drawer = nil
+}
 
 func (e session) activeBoardScope() (*site, *project, *board, bool) {
 	s, pr, b := e.currentSite(), e.currentProject(), e.currentBoard()
@@ -862,12 +873,15 @@ func newApp(p provider, dataDir string) *fiber.App {
 		key := c.Cookies(sessionCookie)
 		entry := store.current(key)
 		if entry.token == "" {
+			if isDrawerRequest(c) {
+				return c.Status(401).Render("issue_drawer", &drawerView{Error: "登入已過期，請重新整理並登入。"})
+			}
 			return c.Redirect().To("/")
 		}
 		curSite := entry.currentSite()
 		curProj := entry.currentProject()
 		if curSite == nil || curProj == nil {
-			if c.Get("X-Mini-Jira-Drawer") == "1" {
+			if isDrawerRequest(c) {
 				return c.Status(400).Render("issue_drawer", &drawerView{Error: "請先選擇站台與專案。"})
 			}
 			return renderHome(c, 400, entry, "請先選擇站台與專案。", nil)
@@ -894,13 +908,16 @@ func newApp(p provider, dataDir string) *fiber.App {
 				}
 				dv = &drawerView{Error: "無法讀取票券內容。"}
 			}
+			store.update(key, func(e *session) {
+				e.drawer = nil
+			})
 		} else {
 			dv = &drawerView{Issue: &detail}
 			store.update(key, func(e *session) {
 				e.drawer = dv
 			})
 		}
-		if c.Get("X-Mini-Jira-Drawer") == "1" {
+		if isDrawerRequest(c) {
 			return c.Status(status).Render("issue_drawer", dv)
 		}
 		entry.drawer = dv
@@ -910,12 +927,15 @@ func newApp(p provider, dataDir string) *fiber.App {
 		key := c.Cookies(sessionCookie)
 		entry := store.current(key)
 		if entry.token == "" {
+			if isDrawerRequest(c) {
+				return c.Status(401).Render("issue_drawer", &drawerView{Error: "登入已過期，請重新整理並登入。"})
+			}
 			return c.Redirect().To("/")
 		}
 		store.update(key, func(e *session) {
 			e.drawer = nil
 		})
-		if c.Get("X-Mini-Jira-Drawer") == "1" {
+		if isDrawerRequest(c) {
 			return c.SendStatus(204)
 		}
 		return c.Redirect().To("/")
@@ -1059,9 +1079,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		store.update(key, func(e *session) {
 			e.scope = sc
-			e.board = boardView{}
-			e.search = searchView{}
-			e.drawer = nil
+			e.clearViews()
 		})
 		if boardErr != nil {
 			return c.Status(502).Render("home", homeData(store.current(key), "無法取得該專案的 Scrum Board 清單。", nil))
@@ -1092,9 +1110,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			e.scope.projectID = projectID
 			e.scope.boards = boards
 			e.scope.boardID = boardID
-			e.board = boardView{}
-			e.search = searchView{}
-			e.drawer = nil
+			e.clearViews()
 		})
 		return c.Redirect().To("/")
 	})
@@ -1116,9 +1132,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		store.update(key, func(e *session) {
 			e.scope.boardID = boardID
-			e.board = boardView{}
-			e.search = searchView{}
-			e.drawer = nil
+			e.clearViews()
 		})
 		return c.Redirect().To("/")
 	})
