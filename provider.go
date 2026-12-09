@@ -21,7 +21,6 @@ type provider struct {
 	clientID, secret       string
 	tokenURL, resourcesURL string
 	meURL, jiraBaseURL     string
-	dataDir                string
 	client                 *http.Client
 }
 
@@ -94,28 +93,23 @@ func (p provider) authorize(ctx context.Context, code string) (session, error) {
 	return session{accountID: me.AccountID, token: result.AccessToken, sites: sites, expires: expires}, nil
 }
 
-func (p provider) projects(ctx context.Context, token, siteID string) ([]project, error) {
-	var all []project
+func fetchPages[T any](ctx context.Context, p provider, token string, pageURL func(startAt int) string) ([]T, error) {
+	var all []T
 	startAt := 0
 	for {
-		u := fmt.Sprintf("%s/%s/rest/api/3/project/search?startAt=%d", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), startAt)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL(startAt), nil)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		var page struct {
-			Values []project `json:"values"`
-			IsLast *bool     `json:"isLast"`
+			Values []T   `json:"values"`
+			IsLast *bool `json:"isLast"`
 		}
 		if err := p.readJSON(req, &page); err != nil {
 			return nil, err
 		}
-		for _, proj := range page.Values {
-			if proj.ID != "" {
-				all = append(all, proj)
-			}
-		}
+		all = append(all, page.Values...)
 		if page.IsLast == nil || *page.IsLast || len(page.Values) == 0 {
 			break
 		}
@@ -124,39 +118,31 @@ func (p provider) projects(ctx context.Context, token, siteID string) ([]project
 	return all, nil
 }
 
+func (p provider) projects(ctx context.Context, token, siteID string) ([]project, error) {
+	base := strings.TrimRight(p.jiraBaseURL, "/")
+	raw, err := fetchPages[project](ctx, p, token, func(startAt int) string {
+		return fmt.Sprintf("%s/%s/rest/api/3/project/search?startAt=%d", base, url.PathEscape(siteID), startAt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(raw, func(proj project) bool { return proj.ID == "" }), nil
+}
+
 func (p provider) boards(ctx context.Context, token, siteID, projectID string) ([]board, error) {
-	var all []board
-	startAt := 0
-	for {
+	base := strings.TrimRight(p.jiraBaseURL, "/")
+	raw, err := fetchPages[board](ctx, p, token, func(startAt int) string {
 		q := url.Values{
 			"type":           {"scrum"},
 			"projectKeyOrId": {projectID},
 			"startAt":        {strconv.Itoa(startAt)},
 		}
-		u := fmt.Sprintf("%s/%s/rest/agile/1.0/board?%s", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), q.Encode())
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		var page struct {
-			Values []board `json:"values"`
-			IsLast *bool   `json:"isLast"`
-		}
-		if err := p.readJSON(req, &page); err != nil {
-			return nil, err
-		}
-		for _, b := range page.Values {
-			if b.ID > 0 && strings.EqualFold(b.Type, "scrum") {
-				all = append(all, b)
-			}
-		}
-		if page.IsLast == nil || *page.IsLast || len(page.Values) == 0 {
-			break
-		}
-		startAt += len(page.Values)
+		return fmt.Sprintf("%s/%s/rest/agile/1.0/board?%s", base, url.PathEscape(siteID), q.Encode())
+	})
+	if err != nil {
+		return nil, err
 	}
-	return all, nil
+	return slices.DeleteFunc(raw, func(b board) bool { return b.ID <= 0 || !strings.EqualFold(b.Type, "scrum") }), nil
 }
 
 func (p provider) readJSON(req *http.Request, out any) error {

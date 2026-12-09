@@ -24,16 +24,20 @@ const callbackPath = "/oauth/callback"
 const callbackURL = baseURL + callbackPath
 const sessionCookie = "mini_jira_session"
 
-type session struct {
-	state     string
-	accountID string
-	token     string
-	sites     []site
+type scope struct {
 	siteID    string
 	projects  []project
 	projectID string
 	boards    []board
 	boardID   int
+}
+
+type session struct {
+	state     string
+	accountID string
+	token     string
+	sites     []site
+	scope     scope
 	expires   time.Time
 }
 
@@ -46,32 +50,36 @@ func (e session) expired(now time.Time) bool {
 	return !e.expires.After(now)
 }
 
-func (e session) currentSite() *site {
-	for i := range e.sites {
-		if e.sites[i].ID == e.siteID {
-			return &e.sites[i]
+func findSite(sites []site, id string) *site {
+	for i := range sites {
+		if sites[i].ID == id {
+			return &sites[i]
 		}
 	}
 	return nil
 }
 
-func (e session) currentProject() *project {
-	for i := range e.projects {
-		if e.projects[i].ID == e.projectID {
-			return &e.projects[i]
+func findProject(projects []project, id string) *project {
+	for i := range projects {
+		if projects[i].ID == id {
+			return &projects[i]
 		}
 	}
 	return nil
 }
 
-func (e session) currentBoard() *board {
-	for i := range e.boards {
-		if e.boards[i].ID == e.boardID {
-			return &e.boards[i]
+func findBoard(boards []board, id int) *board {
+	for i := range boards {
+		if boards[i].ID == id {
+			return &boards[i]
 		}
 	}
 	return nil
 }
+
+func (e session) currentSite() *site       { return findSite(e.sites, e.scope.siteID) }
+func (e session) currentProject() *project { return findProject(e.scope.projects, e.scope.projectID) }
+func (e session) currentBoard() *board     { return findBoard(e.scope.boards, e.scope.boardID) }
 
 func (s *sessions) issue(c fiber.Ctx, entry session, name, path string) {
 	key := rand.Text()
@@ -128,53 +136,11 @@ func homeData(entry session, message string) fiber.Map {
 		"SignedIn":       entry.token != "",
 		"Sites":          entry.sites,
 		"CurrentSite":    entry.currentSite(),
-		"Projects":       entry.projects,
+		"Projects":       entry.scope.projects,
 		"CurrentProject": entry.currentProject(),
-		"Boards":         entry.boards,
+		"Boards":         entry.scope.boards,
 		"CurrentBoard":   entry.currentBoard(),
 	}
-}
-
-func hasProject(projects []project, id string) bool {
-	for _, proj := range projects {
-		if proj.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
-func hasBoard(boards []board, id int) bool {
-	for _, b := range boards {
-		if b.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
-func restoreSiteScope(ctx context.Context, p provider, prefs *prefStore, accountID, token, siteID string) ([]project, string, []board, int, error) {
-	projects, err := p.projects(ctx, token, siteID)
-	if err != nil {
-		return nil, "", nil, 0, err
-	}
-	saved, err := prefs.load(accountID)
-	if err != nil {
-		return projects, "", nil, 0, nil
-	}
-	sp := saved.Sites[siteID]
-	if sp.LastProjectID == "" || !hasProject(projects, sp.LastProjectID) {
-		return projects, "", nil, 0, nil
-	}
-	boards, err := p.boards(ctx, token, siteID, sp.LastProjectID)
-	if err != nil {
-		return projects, sp.LastProjectID, nil, 0, nil
-	}
-	boardID := sp.Boards[sp.LastProjectID]
-	if !hasBoard(boards, boardID) {
-		boardID = 0
-	}
-	return projects, sp.LastProjectID, boards, boardID, nil
 }
 
 func restoreProjectScope(ctx context.Context, p provider, prefs *prefStore, accountID, token, siteID, projectID string) ([]board, int, error) {
@@ -187,13 +153,37 @@ func restoreProjectScope(ctx context.Context, p provider, prefs *prefStore, acco
 		return boards, 0, nil
 	}
 	boardID := saved.Sites[siteID].Boards[projectID]
-	if !hasBoard(boards, boardID) {
+	if findBoard(boards, boardID) == nil {
 		boardID = 0
 	}
 	return boards, boardID, nil
 }
 
-func newApp(p provider) *fiber.App {
+func restoreSiteScope(ctx context.Context, p provider, prefs *prefStore, accountID, token, siteID string) (scope, error, error) {
+	projects, err := p.projects(ctx, token, siteID)
+	if err != nil {
+		return scope{}, nil, err
+	}
+	sc := scope{siteID: siteID, projects: projects}
+	saved, err := prefs.load(accountID)
+	if err != nil {
+		return sc, nil, nil
+	}
+	sp := saved.Sites[siteID]
+	if sp.LastProjectID == "" || findProject(projects, sp.LastProjectID) == nil {
+		return sc, nil, nil
+	}
+	sc.projectID = sp.LastProjectID
+	boards, boardID, boardErr := restoreProjectScope(ctx, p, prefs, accountID, token, siteID, sc.projectID)
+	if boardErr != nil {
+		return sc, boardErr, nil
+	}
+	sc.boards = boards
+	sc.boardID = boardID
+	return sc, nil, nil
+}
+
+func newApp(p provider, dataDir string) *fiber.App {
 	views, err := fs.Sub(pages, "views")
 	if err != nil {
 		panic(err)
@@ -203,7 +193,7 @@ func newApp(p provider) *fiber.App {
 		Immutable: true,
 	})
 	store := sessions{entries: make(map[string]session)}
-	prefs := &prefStore{dataDir: p.dataDir}
+	prefs := &prefStore{dataDir: dataDir}
 	app.Use(func(c fiber.Ctx) error {
 		c.Set("Cache-Control", "no-store")
 		c.Set("Referrer-Policy", "no-referrer")
@@ -220,17 +210,10 @@ func newApp(p provider) *fiber.App {
 			return c.Redirect().To("/")
 		}
 		siteID := c.FormValue("site_id")
-		var selected *site
-		for i := range entry.sites {
-			if entry.sites[i].ID == siteID {
-				selected = &entry.sites[i]
-				break
-			}
-		}
-		if selected == nil {
+		if findSite(entry.sites, siteID) == nil {
 			return c.Status(400).Render("home", homeData(entry, "無效的站台選擇。"))
 		}
-		projects, projectID, boards, boardID, err := restoreSiteScope(c.Context(), p, prefs, entry.accountID, entry.token, siteID)
+		sc, boardErr, err := restoreSiteScope(c.Context(), p, prefs, entry.accountID, entry.token, siteID)
 		if err != nil {
 			return c.Status(502).Render("home", homeData(entry, "無法取得該站台的專案清單。"))
 		}
@@ -238,12 +221,11 @@ func newApp(p provider) *fiber.App {
 			return c.Status(500).Render("home", homeData(entry, "無法保存站台偏好。"))
 		}
 		store.update(key, func(e *session) {
-			e.siteID = siteID
-			e.projects = projects
-			e.projectID = projectID
-			e.boards = boards
-			e.boardID = boardID
+			e.scope = sc
 		})
+		if boardErr != nil {
+			return c.Status(502).Render("home", homeData(store.current(key), "無法取得該專案的 Scrum Board 清單。"))
+		}
 		return c.Redirect().To("/")
 	})
 	app.Post("/scope/project", func(c fiber.Ctx) error {
@@ -256,20 +238,20 @@ func newApp(p provider) *fiber.App {
 			return c.Status(400).Render("home", homeData(entry, "請先選擇站台。"))
 		}
 		projectID := c.FormValue("project_id")
-		if !hasProject(entry.projects, projectID) {
+		if findProject(entry.scope.projects, projectID) == nil {
 			return c.Status(400).Render("home", homeData(entry, "無效的專案選擇。"))
 		}
-		boards, boardID, err := restoreProjectScope(c.Context(), p, prefs, entry.accountID, entry.token, entry.siteID, projectID)
+		boards, boardID, err := restoreProjectScope(c.Context(), p, prefs, entry.accountID, entry.token, entry.scope.siteID, projectID)
 		if err != nil {
 			return c.Status(502).Render("home", homeData(entry, "無法取得該專案的 Scrum Board 清單。"))
 		}
-		if err := prefs.saveProject(entry.accountID, entry.siteID, projectID); err != nil {
+		if err := prefs.saveProject(entry.accountID, entry.scope.siteID, projectID); err != nil {
 			return c.Status(500).Render("home", homeData(entry, "無法保存專案偏好。"))
 		}
 		store.update(key, func(e *session) {
-			e.projectID = projectID
-			e.boards = boards
-			e.boardID = boardID
+			e.scope.projectID = projectID
+			e.scope.boards = boards
+			e.scope.boardID = boardID
 		})
 		return c.Redirect().To("/")
 	})
@@ -283,14 +265,14 @@ func newApp(p provider) *fiber.App {
 			return c.Status(400).Render("home", homeData(entry, "請先選擇專案。"))
 		}
 		boardID, err := strconv.Atoi(c.FormValue("board_id"))
-		if err != nil || boardID <= 0 || !hasBoard(entry.boards, boardID) {
+		if err != nil || boardID <= 0 || findBoard(entry.scope.boards, boardID) == nil {
 			return c.Status(400).Render("home", homeData(entry, "無效的 Board 選擇。"))
 		}
-		if err := prefs.saveBoard(entry.accountID, entry.siteID, entry.projectID, boardID); err != nil {
+		if err := prefs.saveBoard(entry.accountID, entry.scope.siteID, entry.scope.projectID, boardID); err != nil {
 			return c.Status(500).Render("home", homeData(entry, "無法保存 Board 偏好。"))
 		}
 		store.update(key, func(e *session) {
-			e.boardID = boardID
+			e.scope.boardID = boardID
 		})
 		return c.Redirect().To("/")
 	})
@@ -320,18 +302,9 @@ func newApp(p provider) *fiber.App {
 		if err != nil {
 			return c.Status(502).Render("home", fiber.Map{"Message": "無法取得 Jira 授權或站台清單，請重新登入。"})
 		}
-		if saved, err := prefs.load(signedIn.accountID); err == nil && saved.LastSiteID != "" {
-			for _, s := range signedIn.sites {
-				if s.ID == saved.LastSiteID {
-					if projects, projectID, boards, boardID, err := restoreSiteScope(c.Context(), p, prefs, signedIn.accountID, signedIn.token, saved.LastSiteID); err == nil {
-						signedIn.siteID = saved.LastSiteID
-						signedIn.projects = projects
-						signedIn.projectID = projectID
-						signedIn.boards = boards
-						signedIn.boardID = boardID
-					}
-					break
-				}
+		if saved, err := prefs.load(signedIn.accountID); err == nil && saved.LastSiteID != "" && findSite(signedIn.sites, saved.LastSiteID) != nil {
+			if sc, _, err := restoreSiteScope(c.Context(), p, prefs, signedIn.accountID, signedIn.token, saved.LastSiteID); err == nil {
+				signedIn.scope = sc
 			}
 		}
 		store.issue(c, signedIn, sessionCookie, "/")

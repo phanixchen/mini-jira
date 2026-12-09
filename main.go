@@ -24,12 +24,11 @@ func main() {
 		meURL:        "https://api.atlassian.com/me",
 		resourcesURL: "https://api.atlassian.com/oauth/token/accessible-resources",
 		jiraBaseURL:  "https://api.atlassian.com/ex/jira",
-		dataDir:      defaultDataDir(),
 		client:       &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	if p.clientID == "" || p.secret == "" {
 		log.Fatal("請設定 ATLASSIAN_CLIENT_ID 和 ATLASSIAN_CLIENT_SECRET。")
 	}
 	log.Println("Mini Jira:", baseURL)
-	log.Fatal(newApp(p).Listen("127.0.0.1:" + port))
+	log.Fatal(newApp(p, defaultDataDir()).Listen("127.0.0.1:" + port))
 }

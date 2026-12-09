@@ -15,7 +15,7 @@ import (
 )
 
 func TestHomeOffersLogin(t *testing.T) {
-	app := newApp(provider{})
+	app := newApp(provider{}, "")
 	resp, err := app.Test(httptest.NewRequest("GET", "/", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func startLogin(t *testing.T, app *fiber.App) (*http.Cookie, string) {
 }
 
 func TestCallbackRequiresOriginalBrowserAndUnusedState(t *testing.T) {
-	app := newApp(provider{clientID: "demo"})
+	app := newApp(provider{clientID: "demo"}, "")
 	cookie, state := startLogin(t, app)
 	other, _ := startLogin(t, app)
 	cancel := "/oauth/callback?error=access_denied&state=" + url.QueryEscape(state)
@@ -104,7 +104,7 @@ func TestProviderFailureLeavesBrowserSignedOut(t *testing.T) {
 				}
 			}))
 			defer upstream.Close()
-			app := newApp(provider{clientID: "demo", client: upstream.Client(), tokenURL: upstream.URL + "/oauth/token", meURL: upstream.URL + "/me", resourcesURL: upstream.URL + "/oauth/token/accessible-resources"})
+			app := newApp(provider{clientID: "demo", client: upstream.Client(), tokenURL: upstream.URL + "/oauth/token", meURL: upstream.URL + "/me", resourcesURL: upstream.URL + "/oauth/token/accessible-resources"}, "")
 			cookie, state := startLogin(t, app)
 			resp := visit(t, app, "/oauth/callback?code=granted&state="+url.QueryEscape(state), cookie)
 			if resp.StatusCode != 502 {
@@ -155,7 +155,7 @@ func TestAuthorizedBrowserSeesJiraSites(t *testing.T) {
 				}
 			}))
 			defer upstream.Close()
-			app := newApp(provider{clientID: "demo", secret: "demo-secret", tokenURL: upstream.URL + "/oauth/token", meURL: upstream.URL + "/me", resourcesURL: upstream.URL + "/oauth/token/accessible-resources", client: upstream.Client()})
+			app := newApp(provider{clientID: "demo", secret: "demo-secret", tokenURL: upstream.URL + "/oauth/token", meURL: upstream.URL + "/me", resourcesURL: upstream.URL + "/oauth/token/accessible-resources", client: upstream.Client()}, "")
 			cookie, state := startLogin(t, app)
 			jar, _ := cookiejar.New(nil)
 			local, _ := url.Parse(callbackURL)
@@ -228,6 +228,18 @@ func signIn(t *testing.T, app *fiber.App, code string) *http.Cookie {
 	return nil
 }
 
+func newScopeTestApp(upstream *httptest.Server, dataDir string) *fiber.App {
+	return newApp(provider{
+		clientID:     "demo",
+		secret:       "demo-secret",
+		tokenURL:     upstream.URL + "/oauth/token",
+		meURL:        upstream.URL + "/me",
+		resourcesURL: upstream.URL + "/oauth/token/accessible-resources",
+		jiraBaseURL:  upstream.URL + "/ex/jira",
+		client:       upstream.Client(),
+	}, dataDir)
+}
+
 func TestSelectSiteProjectAndBoardSequentially(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -251,16 +263,7 @@ func TestSelectSiteProjectAndBoardSequentially(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	app := newApp(provider{
-		clientID:     "demo",
-		secret:       "demo-secret",
-		tokenURL:     upstream.URL + "/oauth/token",
-		meURL:        upstream.URL + "/me",
-		resourcesURL: upstream.URL + "/oauth/token/accessible-resources",
-		jiraBaseURL:  upstream.URL + "/ex/jira",
-		dataDir:      t.TempDir(),
-		client:       upstream.Client(),
-	})
+	app := newScopeTestApp(upstream, t.TempDir())
 
 	sess := signIn(t, app, "granted")
 
@@ -336,20 +339,7 @@ func TestRestoreSitePreferencesAcrossSwitchRestartAndAccount(t *testing.T) {
 	defer upstream.Close()
 
 	dataDir := t.TempDir()
-	newTestApp := func() *fiber.App {
-		return newApp(provider{
-			clientID:     "demo",
-			secret:       "demo-secret",
-			tokenURL:     upstream.URL + "/oauth/token",
-			meURL:        upstream.URL + "/me",
-			resourcesURL: upstream.URL + "/oauth/token/accessible-resources",
-			jiraBaseURL:  upstream.URL + "/ex/jira",
-			dataDir:      dataDir,
-			client:       upstream.Client(),
-		})
-	}
-
-	app := newTestApp()
+	app := newScopeTestApp(upstream, dataDir)
 	sess := signIn(t, app, "acct-1")
 
 	// Configure Site A -> Project A1 -> Board A1
@@ -374,7 +364,7 @@ func TestRestoreSitePreferencesAcrossSwitchRestartAndAccount(t *testing.T) {
 	}
 
 	// Simulate app restart with same dataDir -> signing in restores Site A + Project A1 + Board A1
-	restarted := newTestApp()
+	restarted := newScopeTestApp(upstream, dataDir)
 	sess2 := signIn(t, restarted, "acct-1")
 	body = readBody(t, visit(t, restarted, "/", sess2))
 	if !strings.Contains(body, "Site A") || !strings.Contains(body, "Project A1") || !strings.Contains(body, "Board A1") || strings.Contains(body, "尚未選擇 Board") {
@@ -416,16 +406,7 @@ func TestChangingBoardIsolatesOtherProjectsAndSites(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	app := newApp(provider{
-		clientID:     "demo",
-		secret:       "demo-secret",
-		tokenURL:     upstream.URL + "/oauth/token",
-		meURL:        upstream.URL + "/me",
-		resourcesURL: upstream.URL + "/oauth/token/accessible-resources",
-		jiraBaseURL:  upstream.URL + "/ex/jira",
-		dataDir:      t.TempDir(),
-		client:       upstream.Client(),
-	})
+	app := newScopeTestApp(upstream, t.TempDir())
 
 	sess := signIn(t, app, "granted")
 
@@ -501,16 +482,7 @@ func TestStalePreferencesFallBackToSelectorAndInvalidScopeRejected(t *testing.T)
 	}))
 	defer upstream.Close()
 
-	app := newApp(provider{
-		clientID:     "demo",
-		secret:       "demo-secret",
-		tokenURL:     upstream.URL + "/oauth/token",
-		meURL:        upstream.URL + "/me",
-		resourcesURL: upstream.URL + "/oauth/token/accessible-resources",
-		jiraBaseURL:  upstream.URL + "/ex/jira",
-		dataDir:      t.TempDir(),
-		client:       upstream.Client(),
-	})
+	app := newScopeTestApp(upstream, t.TempDir())
 
 	sess := signIn(t, app, "granted")
 	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
@@ -547,5 +519,51 @@ func TestStalePreferencesFallBackToSelectorAndInvalidScopeRejected(t *testing.T)
 	body = readBody(t, visit(t, app, "/", sess))
 	if !strings.Contains(body, "尚未選擇專案") || !strings.Contains(body, "Project A2") || strings.Contains(body, "Project A1") || strings.Contains(body, "Project B1") {
 		t.Fatalf("expected stale project to fall back to project selector, got:\n%s", body)
+	}
+}
+
+func TestSiteSwitchSurfacesBoardFetchError(t *testing.T) {
+	failSiteABoards := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Site A","scopes":["read:jira-work"]},{"id":"site-b","name":"Site B","scopes":["read:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"pa1","key":"PA1","name":"Project A1"}]}`)
+		case "/ex/jira/site-b/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"pb1","key":"PB1","name":"Project B1"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			if failSiteABoards {
+				http.Error(w, "board api down", 503)
+				return
+			}
+			fmt.Fprint(w, `{"values":[{"id":101,"name":"Board A1","type":"scrum"}]}`)
+		case "/ex/jira/site-b/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":201,"name":"Board B1","type":"scrum"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"pa1"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"101"}}, sess)
+
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-b"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"pb1"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"201"}}, sess)
+
+	failSiteABoards = true
+	resp := postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	body := readBody(t, resp)
+	if resp.StatusCode != 502 || !strings.Contains(body, "無法取得該專案的 Scrum Board 清單") || !strings.Contains(body, "Project A1") || strings.Contains(body, "Project B1") || strings.Contains(body, "Board B1") {
+		t.Fatalf("expected 502 board error with Site A cleared from Site B, got status %d:\n%s", resp.StatusCode, body)
 	}
 }
