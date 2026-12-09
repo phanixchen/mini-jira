@@ -2255,3 +2255,189 @@ func TestEditIssueNormalizesCRLFPreservesUnknownAssigneeAndClearedDraft(t *testi
 		t.Fatalf("expected cleared draft_story_points preserved on continue editing:\n%s", stayed)
 	}
 }
+
+func TestTransitionIssueDirectlyAndAfterEditPreservesList(t *testing.T) {
+	searchCalls := 0
+	currentStatus := "To Do"
+	var postedTransitions []string
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case "/ex/jira/site-a/rest/api/3/search/jql":
+			searchCalls++
+			fmt.Fprint(w, `{"isLast":true,"issues":[
+				{"key":"ALP-1","fields":{"summary":"Candidate 1","status":{"name":"To Do"},"project":{"id":"100"}}},
+				{"key":"ALP-2","fields":{"summary":"Candidate 2","status":{"name":"To Do"},"project":{"id":"100"}}}
+			]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-1/editmeta":
+			fmt.Fprint(w, `{"fields":{"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}}}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-1":
+			if r.Method == "PUT" {
+				w.WriteHeader(204)
+				return
+			}
+			fmt.Fprintf(w, `{"key":"ALP-1","fields":{"summary":"Candidate 1","project":{"id":"100"},"status":{"name":%q}}}`, currentStatus)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-1/transitions":
+			if r.Method == "POST" {
+				var body struct {
+					Transition struct {
+						ID string `json:"id"`
+					} `json:"transition"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				postedTransitions = append(postedTransitions, body.Transition.ID)
+				if body.Transition.ID == "21" {
+					currentStatus = "In Progress"
+				} else if body.Transition.ID == "31" {
+					currentStatus = "Done"
+				}
+				w.WriteHeader(204)
+				return
+			}
+			if currentStatus == "To Do" {
+				fmt.Fprint(w, `{"transitions":[
+					{"id":"21","name":"Start Progress","hasScreen":false,"to":{"name":"In Progress"},"fields":{}},
+					{"id":"41","name":"Resolve","hasScreen":true,"to":{"name":"Resolved"},"fields":{"resolution":{"required":true,"hasDefaultValue":false,"name":"Resolution"}}}
+				]}`)
+				return
+			}
+			fmt.Fprint(w, `{"transitions":[{"id":"31","name":"Complete","hasScreen":false,"to":{"name":"Done"},"fields":{}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"status = \"To Do\""}}, sess)
+
+	// Open ALP-1 -> shows Start Progress button and Resolve Jira-only notice
+	drawerPage := readBody(t, visit(t, app, "/issues/ALP-1", sess))
+	if !strings.Contains(drawerPage, "Start Progress") || !strings.Contains(drawerPage, "Resolve") || !strings.Contains(drawerPage, "Resolution") {
+		t.Fatalf("expected available transitions and required-field notice, got:\n%s", drawerPage)
+	}
+
+	// Direct transition without any field draft -> updates sidebar + row status, reloads next transitions, no re-query
+	resp := postForm(t, app, "/issues/ALP-1/transition", url.Values{
+		"site_id":       {"site-a"},
+		"project_id":    {"100"},
+		"transition_id": {"21"},
+	}, sess)
+	body := readBody(t, resp)
+	if resp.StatusCode != 200 || !strings.Contains(body, "已轉換狀態") || !strings.Contains(body, "In Progress") || !strings.Contains(body, "Complete") || !strings.Contains(body, "ALP-2") {
+		t.Fatalf("expected direct transition success with updated row and next transitions, got %d:\n%s", resp.StatusCode, body)
+	}
+	if searchCalls != 1 {
+		t.Fatalf("transition must not re-query search list, searchCalls=%d", searchCalls)
+	}
+
+	// Save field edit then transition to Done -> both title and Done status reflected
+	postForm(t, app, "/issues/ALP-1/edit", url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+		"summary":    {"Updated Candidate 1"},
+	}, sess)
+	resp2 := postForm(t, app, "/issues/ALP-1/transition", url.Values{
+		"site_id":       {"site-a"},
+		"project_id":    {"100"},
+		"transition_id": {"31"},
+	}, sess)
+	body2 := readBody(t, resp2)
+	if resp2.StatusCode != 200 || !strings.Contains(body2, "Updated Candidate 1") || !strings.Contains(body2, "Done") || len(postedTransitions) != 2 {
+		t.Fatalf("expected edit-then-transition success, got %d transitions=%v:\n%s", resp2.StatusCode, postedTransitions, body2)
+	}
+}
+
+func TestTransitionBlocksScreenRequiredRejectionAndCrossScope(t *testing.T) {
+	transitionWrites := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]},{"id":"site-b","name":"Beta Site","url":"https://beta.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case "/ex/jira/site-a/rest/api/3/search/jql":
+			fmt.Fprint(w, `{"isLast":true,"issues":[{"key":"ALP-1","fields":{"summary":"Candidate 1","status":{"name":"To Do"},"project":{"id":"100"}}}]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-1":
+			fmt.Fprint(w, `{"key":"ALP-1","fields":{"summary":"Candidate 1","project":{"id":"100"},"status":{"name":"To Do"}}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/OTH-9":
+			fmt.Fprint(w, `{"key":"OTH-9","fields":{"summary":"Other Project","project":{"id":"200"},"status":{"name":"To Do"}}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-1/transitions":
+			if r.Method == "POST" {
+				transitionWrites++
+				w.WriteHeader(403)
+				fmt.Fprint(w, `{"errorMessages":["Workflow condition failed"]}`)
+				return
+			}
+			fmt.Fprint(w, `{"transitions":[
+				{"id":"21","name":"Start Progress","hasScreen":false,"to":{"name":"In Progress"},"fields":{}},
+				{"id":"41","name":"Resolve","hasScreen":true,"to":{"name":"Resolved"},"fields":{"resolution":{"required":true,"hasDefaultValue":false,"name":"Resolution"}}}
+			]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/OTH-9/transitions", "/ex/jira/site-b/rest/api/3/issue/ALP-1/transitions":
+			if r.Method == "POST" {
+				transitionWrites++
+			}
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"status = \"To Do\""}}, sess)
+	visit(t, app, "/issues/ALP-1", sess)
+
+	// Cross-site, cross-project, and cross-project-issue transitions must never write to Jira
+	if resp := postForm(t, app, "/issues/ALP-1/transition", url.Values{"site_id": {"site-b"}, "project_id": {"100"}, "transition_id": {"21"}}, sess); resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for cross-site transition, got %d", resp.StatusCode)
+	}
+	if resp := postForm(t, app, "/issues/ALP-1/transition", url.Values{"site_id": {"site-a"}, "project_id": {"200"}, "transition_id": {"21"}}, sess); resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for cross-project transition, got %d", resp.StatusCode)
+	}
+	if resp := postForm(t, app, "/issues/OTH-9/transition", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "transition_id": {"21"}}, sess); resp.StatusCode != 403 {
+		t.Fatalf("expected 403 for cross-project issue transition, got %d", resp.StatusCode)
+	}
+
+	// Screen-required transition is rejected with 400 without writing to Jira or showing success
+	screenResp := postForm(t, app, "/issues/ALP-1/transition", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "transition_id": {"41"}}, sess)
+	screenBody := readBody(t, screenResp)
+	if screenResp.StatusCode != 400 || !strings.Contains(screenBody, "補填特殊欄位") || strings.Contains(screenBody, "已轉換狀態") || transitionWrites != 0 {
+		t.Fatalf("expected 400 blocking screen-required transition with 0 writes, got %d writes=%d:\n%s", screenResp.StatusCode, transitionWrites, screenBody)
+	}
+
+	// Jira 403 rejection preserves original To Do status and shows reason without success banner
+	rejResp := postForm(t, app, "/issues/ALP-1/transition", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "transition_id": {"21"}}, sess)
+	rejBody := readBody(t, rejResp)
+	if rejResp.StatusCode != 403 || !strings.Contains(rejBody, "Workflow condition failed") || !strings.Contains(rejBody, "To Do") || strings.Contains(rejBody, "已轉換狀態") {
+		t.Fatalf("expected 403 preserving To Do status without success banner, got %d:\n%s", rejResp.StatusCode, rejBody)
+	}
+}

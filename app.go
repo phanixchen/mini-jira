@@ -54,6 +54,7 @@ type drawerView struct {
 	StoryPointsFieldID string
 	Priorities         []fieldOption
 	Assignees          []assignableUser
+	Transitions        []issueTransition
 	Input              issueInput
 	Dirty              bool
 	SavedMessage       string
@@ -496,6 +497,9 @@ func populateDrawerEdit(ctx context.Context, p provider, entry session, curSite 
 	dv.Input = issueInputFromDetail(dv.Issue)
 	if !slices.Contains(curSite.Scopes, jiraWriteScope) {
 		return
+	}
+	if transitions, err := p.issueTransitions(ctx, entry.token, curSite.ID, dv.Issue.Key); err == nil {
+		dv.Transitions = transitions
 	}
 	meta, err := p.editFields(ctx, entry.token, curSite.ID, dv.Issue.Key)
 	if err != nil || len(meta) == 0 {
@@ -1216,6 +1220,122 @@ func newApp(p provider, dataDir string) *fiber.App {
 		dv.Input = issueInputFromDetail(dv.Issue)
 		dv.Dirty = false
 		dv.SavedMessage = "已儲存變更。"
+		updatedRows := updateSearchRowInPlace(entry.search.Rows, dv.Issue)
+		store.update(key, func(e *session) {
+			e.drawer = dv
+			e.search.Rows = updatedRows
+		})
+		entry.drawer = dv
+		entry.search.Rows = updatedRows
+		return renderDrawerOrHome(200, dv, "")
+	})
+	app.Post("/issues/:key/transition", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			if isDrawerRequest(c) {
+				return c.Status(401).Render("issue_drawer", &drawerView{Error: "登入已過期，請重新整理並登入。"})
+			}
+			return c.Redirect().To("/")
+		}
+		curSite := entry.currentSite()
+		curProj := entry.currentProject()
+		if curSite == nil || curProj == nil {
+			if isDrawerRequest(c) {
+				return c.Status(400).Render("issue_drawer", &drawerView{Error: "請先選擇站台與專案。"})
+			}
+			return renderHome(c, 400, entry, "請先選擇站台與專案。", nil)
+		}
+		renderDrawerOrHome := func(status int, dv *drawerView, homeMsg string) error {
+			if isDrawerRequest(c) {
+				return c.Status(status).Render("issue_drawer", dv)
+			}
+			if dv != nil && dv.Issue != nil {
+				entry.drawer = dv
+			}
+			return renderHome(c, status, entry, homeMsg, loadCreateForm(c.Context(), p, entry, ""))
+		}
+		if c.FormValue("site_id") != curSite.ID || c.FormValue("project_id") != curProj.ID {
+			msg := "提交目標與目前選定的站台或專案不符，未送出轉換。"
+			return renderDrawerOrHome(400, &drawerView{Error: msg}, msg)
+		}
+		if !slices.Contains(curSite.Scopes, jiraWriteScope) {
+			msg := "目前站台未授權寫入權限（write:jira-work），無法轉換狀態。"
+			return renderDrawerOrHome(403, &drawerView{Error: msg}, msg)
+		}
+		issueKey := strings.TrimSpace(c.Params("key"))
+		var dv *drawerView
+		if entry.drawer != nil && entry.drawer.Issue != nil && entry.drawer.Issue.Key == issueKey && entry.drawer.SiteID == curSite.ID && entry.drawer.ProjectID == curProj.ID {
+			copyDV := *entry.drawer
+			copyIssue := *entry.drawer.Issue
+			copyDV.Issue = &copyIssue
+			dv = &copyDV
+		} else {
+			detail, err := p.issueDetail(c.Context(), entry.token, issueDetailQuery{
+				siteID:    curSite.ID,
+				siteURL:   curSite.URL,
+				projectID: curProj.ID,
+				boardID:   entry.scope.boardID,
+				issueKey:  issueKey,
+			})
+			if err != nil {
+				status := 502
+				msg := "無法讀取票券內容。"
+				if errors.Is(err, errCrossProjectIssue) {
+					status = 403
+					msg = "此票不屬於目前選定的專案。"
+				}
+				return renderDrawerOrHome(status, &drawerView{Error: msg}, msg)
+			}
+			dv = &drawerView{Issue: &detail}
+			populateDrawerEdit(c.Context(), p, entry, curSite, curProj, dv)
+		}
+		dv.SavedMessage = ""
+		dv.Error = ""
+		transitions, err := p.issueTransitions(c.Context(), entry.token, curSite.ID, issueKey)
+		if err != nil {
+			dv.Error = "無法取得可用的狀態轉換。"
+			return renderDrawerOrHome(502, dv, "")
+		}
+		dv.Transitions = transitions
+		trID := strings.TrimSpace(c.FormValue("transition_id"))
+		var chosen *issueTransition
+		for i := range transitions {
+			if transitions[i].ID == trID {
+				chosen = &transitions[i]
+				break
+			}
+		}
+		if chosen == nil {
+			dv.Error = "無效或已不可用的狀態轉換。"
+			return renderDrawerOrHome(400, dv, "")
+		}
+		if chosen.NeedsScreen {
+			dv.Error = "此轉換需要補填特殊欄位，請前往 Jira 原頁執行。"
+			return renderDrawerOrHome(400, dv, "")
+		}
+		if err := p.transitionIssue(c.Context(), entry.token, curSite.ID, issueKey, chosen.ID); err != nil {
+			status := 502
+			msg := "無法連線至 Jira 執行狀態轉換。"
+			var je jiraError
+			if errors.As(err, &je) {
+				if je.StatusCode == 400 || je.StatusCode == 403 {
+					status = je.StatusCode
+				}
+				msg = "狀態轉換失敗：" + je.Message
+			}
+			dv.Error = msg
+			return renderDrawerOrHome(status, dv, "")
+		}
+		nextStatus := chosen.ToStatus
+		if nextStatus == "" {
+			nextStatus = chosen.Name
+		}
+		dv.Issue.Status = nextStatus
+		if nextTransitions, err := p.issueTransitions(c.Context(), entry.token, curSite.ID, issueKey); err == nil {
+			dv.Transitions = nextTransitions
+		}
+		dv.SavedMessage = "已轉換狀態為 " + nextStatus + "。"
 		updatedRows := updateSearchRowInPlace(entry.search.Rows, dv.Issue)
 		store.update(key, func(e *session) {
 			e.drawer = dv

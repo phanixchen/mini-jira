@@ -1,4 +1,4 @@
-<div class="drawer-inner" role="region" aria-label="Issue 詳情側欄"{{if .Issue}} data-issue-key="{{.Issue.Key}}" data-issue-summary="{{.Issue.Summary}}" data-issue-assignee="{{.Issue.Assignee}}"{{end}}{{if .Dirty}} data-dirty="1"{{end}}>
+<div class="drawer-inner" role="region" aria-label="Issue 詳情側欄"{{if .Issue}} data-issue-key="{{.Issue.Key}}" data-issue-summary="{{.Issue.Summary}}" data-issue-status="{{.Issue.Status}}" data-issue-assignee="{{.Issue.Assignee}}"{{end}}{{if .Dirty}} data-dirty="1"{{end}}>
   <div class="drawer-header">
     <div>
       {{if .Issue}}
@@ -28,6 +28,27 @@
   </dl>
   {{if .Issue.HasRichFormat}}
   <p class="notice">此票包含富文字或進階格式，複雜內容請{{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener">前往 Jira 原頁檢視與編輯</a>{{else}}於 Jira 原頁檢視{{end}}。</p>
+  {{end}}
+  {{if .Transitions}}
+  <div class="drawer-transitions" style="margin: 1rem 0;">
+    <h4>狀態轉換</h4>
+    <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center;">
+      {{range .Transitions}}
+      {{if .NeedsScreen}}
+      <span class="notice" style="margin: 0; padding: 0.35rem 0.5rem; font-size: 0.85rem;">
+        {{.Name}}（需補填{{if .RequiredFields}}：{{range $i, $f := .RequiredFields}}{{if $i}}、{{end}}{{$f}}{{end}}{{else}}額外欄位{{end}}，{{if $.Issue.URL}}<a href="{{$.Issue.URL}}" target="_blank" rel="noopener">前往 Jira 執行</a>{{else}}請於 Jira 執行{{end}}）
+      </span>
+      {{else}}
+      <form method="post" action="/issues/{{$.Issue.Key}}/transition" data-transition-form style="display: inline;">
+        <input type="hidden" name="site_id" value="{{$.SiteID}}">
+        <input type="hidden" name="project_id" value="{{$.ProjectID}}">
+        <input type="hidden" name="transition_id" value="{{.ID}}">
+        <button type="submit">{{.Name}}{{if .ToStatus}} → {{.ToStatus}}{{end}}</button>
+      </form>
+      {{end}}
+      {{end}}
+    </div>
+  </div>
   {{end}}
   {{if .CanEdit}}
   <form method="post" action="/issues/{{.Issue.Key}}/edit" data-edit-form style="display: flex; flex-direction: column; gap: 0.6rem; margin: 1rem 0;">

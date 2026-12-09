@@ -386,7 +386,7 @@
             .then(function (r) { if (r.ok) { drawer.innerHTML = ""; dirty = false; } });
           return;
         }
-        if (e.target.matches("form[data-edit-form]")) {
+        if (e.target.matches("form[data-edit-form], form[data-transition-form]")) {
           e.preventDefault();
           var body = new URLSearchParams(new FormData(e.target));
           fetch(e.target.getAttribute("action"), { method: "POST", body: body, headers: { "X-Mini-Jira-Drawer": "1" } })
@@ -400,8 +400,10 @@
                   var row = document.querySelector('tr[data-row-key="' + CSS.escape(inner.dataset.issueKey) + '"]');
                   if (row) {
                     var sum = row.querySelector('[data-col="summary"]');
+                    var st = row.querySelector('[data-col="status"]');
                     var asg = row.querySelector('[data-col="assignee"]');
                     if (sum) sum.textContent = inner.dataset.issueSummary || "";
+                    if (st) st.textContent = inner.dataset.issueStatus || "";
                     if (asg) asg.textContent = inner.dataset.issueAssignee || "";
                   }
                 }

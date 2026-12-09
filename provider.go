@@ -99,6 +99,14 @@ type issueDetail struct {
 	URL           string
 }
 
+type issueTransition struct {
+	ID             string
+	Name           string
+	ToStatus       string
+	NeedsScreen    bool
+	RequiredFields []string
+}
+
 type editFieldMeta struct {
 	Name   string `json:"name"`
 	Schema struct {
@@ -444,13 +452,13 @@ func (p provider) getJiraJSON(ctx context.Context, token, siteID, path string, o
 	return p.readJSON(req, out)
 }
 
-func (p provider) putJiraJSON(ctx context.Context, token, siteID, path string, body any) error {
+func (p provider) doJiraJSON(ctx context.Context, method, token, siteID, path string, body, out any) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
 	u := fmt.Sprintf("%s/%s%s", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), path)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -462,10 +470,21 @@ func (p provider) putJiraJSON(ctx context.Context, token, siteID, path string, b
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusNoContent {
 		return parseJiraError(resp)
 	}
-	return nil
+	if out == nil || resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func (p provider) putJiraJSON(ctx context.Context, token, siteID, path string, body any) error {
+	return p.doJiraJSON(ctx, http.MethodPut, token, siteID, path, body, nil)
+}
+
+func (p provider) postJiraJSON(ctx context.Context, token, siteID, path string, body, out any) error {
+	return p.doJiraJSON(ctx, http.MethodPost, token, siteID, path, body, out)
 }
 
 func (p provider) editFields(ctx context.Context, token, siteID, issueKey string) (map[string]editFieldMeta, error) {
@@ -484,19 +503,58 @@ func (p provider) updateIssue(ctx context.Context, token, siteID, issueKey strin
 	return p.putJiraJSON(ctx, token, siteID, path, map[string]any{"fields": fields})
 }
 
-func (p provider) postJiraJSON(ctx context.Context, token, siteID, path string, body, out any) error {
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return err
+func (p provider) issueTransitions(ctx context.Context, token, siteID, issueKey string) ([]issueTransition, error) {
+	var res struct {
+		Transitions []struct {
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			HasScreen bool   `json:"hasScreen"`
+			To        struct {
+				Name string `json:"name"`
+			} `json:"to"`
+			Fields map[string]struct {
+				Name            string `json:"name"`
+				Required        bool   `json:"required"`
+				HasDefaultValue bool   `json:"hasDefaultValue"`
+			} `json:"fields"`
+		} `json:"transitions"`
 	}
-	u := fmt.Sprintf("%s/%s%s", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), path)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
-	if err != nil {
-		return err
+	path := fmt.Sprintf("/rest/api/3/issue/%s/transitions?expand=transitions.fields", url.PathEscape(issueKey))
+	if err := p.getJiraJSON(ctx, token, siteID, path, &res); err != nil {
+		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	return p.readJSON(req, out)
+	var out []issueTransition
+	for _, t := range res.Transitions {
+		if t.ID == "" {
+			continue
+		}
+		var reqFields []string
+		for fid, f := range t.Fields {
+			if f.Required && !f.HasDefaultValue {
+				label := f.Name
+				if label == "" {
+					label = fid
+				}
+				reqFields = append(reqFields, label)
+			}
+		}
+		slices.Sort(reqFields)
+		out = append(out, issueTransition{
+			ID:             t.ID,
+			Name:           t.Name,
+			ToStatus:       t.To.Name,
+			NeedsScreen:    t.HasScreen || len(reqFields) > 0,
+			RequiredFields: reqFields,
+		})
+	}
+	return out, nil
+}
+
+func (p provider) transitionIssue(ctx context.Context, token, siteID, issueKey, transitionID string) error {
+	path := fmt.Sprintf("/rest/api/3/issue/%s/transitions", url.PathEscape(issueKey))
+	return p.postJiraJSON(ctx, token, siteID, path, map[string]any{
+		"transition": map[string]string{"id": transitionID},
+	}, nil)
 }
 
 func (p provider) issueTypes(ctx context.Context, token, siteID, projectID string) ([]issueType, error) {
