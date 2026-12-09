@@ -409,7 +409,22 @@
                 }
               }
             })
-            .catch(function () { drawer.innerHTML = '<div class="drawer-inner"><p class="notice notice-err" role="alert">無法儲存變更，請稍後再試。</p></div>'; });
+            .catch(function () {
+              var errText = e.target.matches("form[data-transition-form]") ? "無法執行狀態轉換，請稍後再試。" : "無法儲存變更，請稍後再試。";
+              var inner = drawer.querySelector(".drawer-inner");
+              if (!inner) {
+                drawer.innerHTML = '<div class="drawer-inner"><p class="notice notice-err" role="alert">' + errText + '</p></div>';
+                return;
+              }
+              var alert = inner.querySelector(".notice-err");
+              if (!alert) {
+                alert = document.createElement("p");
+                alert.className = "notice notice-err";
+                alert.setAttribute("role", "alert");
+                inner.insertBefore(alert, inner.firstChild.nextSibling);
+              }
+              alert.textContent = errText;
+            });
         }
       });
       document.addEventListener("submit", function (e) {
