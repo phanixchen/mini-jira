@@ -15,6 +15,7 @@ import (
 )
 
 const jiraScope = "read:jira-work"
+const jiraWriteScope = "write:jira-work"
 const oauthScope = "read:me read:jira-work read:jira-user write:jira-work read:project:jira read:board-scope:jira-software"
 
 type provider struct {
@@ -49,7 +50,7 @@ type issueType struct {
 	Subtask bool   `json:"subtask"`
 }
 
-type priorityOption struct {
+type fieldOption struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
@@ -69,7 +70,29 @@ type createFieldMeta struct {
 		System string `json:"system"`
 		Custom string `json:"custom"`
 	} `json:"schema"`
-	AllowedValues []priorityOption `json:"allowedValues"`
+	AllowedValues []json.RawMessage `json:"allowedValues"`
+}
+
+func (f createFieldMeta) options() []fieldOption {
+	var opts []fieldOption
+	for _, raw := range f.AllowedValues {
+		var opt fieldOption
+		if json.Unmarshal(raw, &opt) == nil && opt.ID != "" {
+			opts = append(opts, opt)
+		}
+	}
+	return opts
+}
+
+type issueDraft struct {
+	ProjectID          string
+	IssueTypeID        string
+	Summary            string
+	Description        string
+	AssigneeAccountID  string
+	PriorityID         string
+	StoryPointsFieldID string
+	StoryPoints        *float64
 }
 
 type createdIssue struct {
@@ -222,63 +245,99 @@ func parseJiraError(resp *http.Response) error {
 	return jiraError{StatusCode: resp.StatusCode, Message: msg}
 }
 
-func (p provider) issueTypes(ctx context.Context, token, siteID, projectID string) ([]issueType, error) {
-	u := fmt.Sprintf("%s/%s/rest/api/3/issue/createmeta/%s/issuetypes", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), url.PathEscape(projectID))
+func (p provider) getJiraJSON(ctx context.Context, token, siteID, path string, out any) error {
+	u := fmt.Sprintf("%s/%s%s", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	var res struct {
-		IssueTypes []issueType `json:"issueTypes"`
-		Values     []issueType `json:"values"`
+	return p.readJSON(req, out)
+}
+
+func (p provider) issueTypes(ctx context.Context, token, siteID, projectID string) ([]issueType, error) {
+	var all []issueType
+	startAt := 0
+	for {
+		path := fmt.Sprintf("/rest/api/3/issue/createmeta/%s/issuetypes?startAt=%d", url.PathEscape(projectID), startAt)
+		var res struct {
+			IssueTypes []issueType `json:"issueTypes"`
+			Values     []issueType `json:"values"`
+			IsLast     *bool       `json:"isLast"`
+			Total      int         `json:"total"`
+		}
+		if err := p.getJiraJSON(ctx, token, siteID, path, &res); err != nil {
+			return nil, err
+		}
+		items := res.IssueTypes
+		if len(items) == 0 {
+			items = res.Values
+		}
+		all = append(all, items...)
+		if len(items) == 0 || (res.IsLast != nil && *res.IsLast) || (res.IsLast == nil && (res.Total == 0 || len(all) >= res.Total)) {
+			break
+		}
+		startAt += len(items)
 	}
-	if err := p.readJSON(req, &res); err != nil {
-		return nil, err
-	}
-	items := res.IssueTypes
-	if len(items) == 0 {
-		items = res.Values
-	}
-	return slices.DeleteFunc(items, func(it issueType) bool { return it.ID == "" || it.Subtask }), nil
+	return slices.DeleteFunc(all, func(it issueType) bool { return it.ID == "" || it.Subtask }), nil
 }
 
 func (p provider) createFields(ctx context.Context, token, siteID, projectID, issueTypeID string) ([]createFieldMeta, error) {
-	u := fmt.Sprintf("%s/%s/rest/api/3/issue/createmeta/%s/issuetypes/%s", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), url.PathEscape(projectID), url.PathEscape(issueTypeID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
+	var all []createFieldMeta
+	startAt := 0
+	for {
+		path := fmt.Sprintf("/rest/api/3/issue/createmeta/%s/issuetypes/%s?startAt=%d", url.PathEscape(projectID), url.PathEscape(issueTypeID), startAt)
+		var res struct {
+			Fields []createFieldMeta `json:"fields"`
+			Values []createFieldMeta `json:"values"`
+			IsLast *bool             `json:"isLast"`
+			Total  int               `json:"total"`
+		}
+		if err := p.getJiraJSON(ctx, token, siteID, path, &res); err != nil {
+			return nil, err
+		}
+		items := res.Fields
+		if len(items) == 0 {
+			items = res.Values
+		}
+		all = append(all, items...)
+		if len(items) == 0 || (res.IsLast != nil && *res.IsLast) || (res.IsLast == nil && (res.Total == 0 || len(all) >= res.Total)) {
+			break
+		}
+		startAt += len(items)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	var res struct {
-		Fields []createFieldMeta `json:"fields"`
-		Values []createFieldMeta `json:"values"`
-	}
-	if err := p.readJSON(req, &res); err != nil {
-		return nil, err
-	}
-	if len(res.Fields) > 0 {
-		return res.Fields, nil
-	}
-	return res.Values, nil
+	return all, nil
 }
 
 func (p provider) assignableUsers(ctx context.Context, token, siteID, projectKey string) ([]assignableUser, error) {
 	q := url.Values{"project": {projectKey}}
-	u := fmt.Sprintf("%s/%s/rest/api/3/user/assignable/search?%s", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), q.Encode())
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
 	var users []assignableUser
-	if err := p.readJSON(req, &users); err != nil {
+	if err := p.getJiraJSON(ctx, token, siteID, "/rest/api/3/user/assignable/search?"+q.Encode(), &users); err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(users, func(u assignableUser) bool { return u.AccountID == "" }), nil
 }
 
-func (p provider) createIssue(ctx context.Context, token, siteID string, fields map[string]any) (createdIssue, error) {
+func (p provider) createIssue(ctx context.Context, token, siteID string, draft issueDraft) (createdIssue, error) {
+	fields := map[string]any{
+		"project":   map[string]string{"id": draft.ProjectID},
+		"issuetype": map[string]string{"id": draft.IssueTypeID},
+	}
+	if draft.Summary != "" {
+		fields["summary"] = draft.Summary
+	}
+	if draft.Description != "" {
+		fields["description"] = plainTextToADF(draft.Description)
+	}
+	if draft.AssigneeAccountID != "" {
+		fields["assignee"] = map[string]string{"accountId": draft.AssigneeAccountID}
+	}
+	if draft.PriorityID != "" {
+		fields["priority"] = map[string]string{"id": draft.PriorityID}
+	}
+	if draft.StoryPointsFieldID != "" && draft.StoryPoints != nil {
+		fields[draft.StoryPointsFieldID] = *draft.StoryPoints
+	}
 	payload, err := json.Marshal(map[string]any{"fields": fields})
 	if err != nil {
 		return createdIssue{}, err

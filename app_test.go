@@ -821,3 +821,73 @@ func TestCreateIssueRejectsOutOfScopeAndSurfacesJiraErrors(t *testing.T) {
 		t.Fatalf("expected Jira 403 error on form without success, got status %d:\n%s", resp.StatusCode, body)
 	}
 }
+
+func TestCreateFormHandlesReadOnlySitePaginatedMetaAndRequiredFields(t *testing.T) {
+	writeCalls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-ro","name":"ReadOnly Site","url":"https://ro.atlassian.net","scopes":["read:jira-work"]},{"id":"site-rw","name":"RW Site","url":"https://rw.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-ro/rest/api/3/project/search", "/ex/jira/site-rw/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-ro/rest/agile/1.0/board", "/ex/jira/site-rw/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[]}`)
+		case "/ex/jira/site-rw/rest/api/3/issue/createmeta/100/issuetypes":
+			fmt.Fprint(w, `{"issueTypes":[{"id":"10001","name":"Story","subtask":false}]}`)
+		case "/ex/jira/site-rw/rest/api/3/issue/createmeta/100/issuetypes/10001":
+			if r.URL.Query().Get("startAt") == "0" {
+				fmt.Fprint(w, `{"isLast":false,"fields":[
+					{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string","system":"summary"}},
+					{"fieldId":"labels","name":"Labels","required":false,"schema":{"type":"array"},"allowedValues":["backend","frontend"]}
+				]}`)
+				return
+			}
+			fmt.Fprint(w, `{"isLast":true,"fields":[
+				{"fieldId":"priority","name":"Priority","required":true,"hasDefaultValue":false,"schema":{"type":"priority","system":"priority"},"allowedValues":[{"id":"2","name":"High"}]},
+				{"fieldId":"customfield_10016","name":"Story Points","required":false,"schema":{"type":"number"}}
+			]}`)
+		case "/ex/jira/site-ro/rest/api/3/issue", "/ex/jira/site-rw/rest/api/3/issue":
+			writeCalls++
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"id":"1001","key":"ALP-44"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+
+	// Read-only site hides submit form and blocks POST /issues with 403
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-ro"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	roPage := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(roPage, "write:jira-work") || strings.Contains(roPage, `action="/issues"`) {
+		t.Fatalf("read-only site should hide create form and explain permission, got:\n%s", roPage)
+	}
+	if resp := postForm(t, app, "/issues", url.Values{"site_id": {"site-ro"}, "project_id": {"100"}, "issue_type": {"10001"}, "summary": {"Blocked"}}, sess); resp.StatusCode != 403 {
+		t.Fatalf("expected 403 for read-only site, got %d", resp.StatusCode)
+	}
+
+	// Writable site with paginated createmeta + string allowedValues loads page 2 fields and enforces required priority
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-rw"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	rwPage := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(rwPage, `name="story_points"`) || !strings.Contains(rwPage, "High") {
+		t.Fatalf("expected page 2 fields (priority & story_points) to load cleanly, got:\n%s", rwPage)
+	}
+	resp := postForm(t, app, "/issues", url.Values{
+		"site_id":    {"site-rw"},
+		"project_id": {"100"},
+		"issue_type": {"10001"},
+		"summary":    {"Missing priority"},
+	}, sess)
+	if resp.StatusCode != 400 || writeCalls != 0 {
+		t.Fatalf("expected 400 without Jira write when required priority missing, got status %d writes %d", resp.StatusCode, writeCalls)
+	}
+}

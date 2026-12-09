@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,27 +133,36 @@ func (s *sessions) consume(key, state string) bool {
 	return true
 }
 
+type issueInput struct {
+	Summary     string
+	Description string
+	Assignee    string
+	Priority    string
+	StoryPoints string
+}
+
 type createFormView struct {
 	SiteID                string
 	ProjectID             string
+	ReadOnly              bool
 	IssueTypes            []issueType
 	SelectedIssueType     string
 	HasSummary            bool
 	SummaryRequired       bool
 	HasDescription        bool
+	DescriptionRequired   bool
 	HasAssignee           bool
+	AssigneeRequired      bool
 	HasPriority           bool
+	PriorityRequired      bool
 	HasStoryPoints        bool
+	StoryPointsRequired   bool
 	StoryPointsFieldID    string
-	Priorities            []priorityOption
+	Priorities            []fieldOption
 	Assignees             []assignableUser
 	SpecialRequiredFields []string
 	JiraCreateURL         string
-	Summary               string
-	Description           string
-	Assignee              string
-	Priority              string
-	StoryPoints           string
+	Input                 issueInput
 	Error                 string
 	CreatedKey            string
 	CreatedURL            string
@@ -187,13 +197,17 @@ func applyCreateMeta(form *createFormView, fields []createFieldMeta) {
 			form.SummaryRequired = f.Required
 		case f.FieldID == "description" || f.Schema.System == "description":
 			form.HasDescription = true
+			form.DescriptionRequired = f.Required && !f.HasDefaultValue
 		case f.FieldID == "assignee" || f.Schema.System == "assignee":
 			form.HasAssignee = true
+			form.AssigneeRequired = f.Required && !f.HasDefaultValue
 		case f.FieldID == "priority" || f.Schema.System == "priority":
 			form.HasPriority = true
-			form.Priorities = f.AllowedValues
+			form.PriorityRequired = f.Required && !f.HasDefaultValue
+			form.Priorities = f.options()
 		case isStoryPointsField(f) && form.StoryPointsFieldID == "":
 			form.HasStoryPoints = true
+			form.StoryPointsRequired = f.Required && !f.HasDefaultValue
 			form.StoryPointsFieldID = f.FieldID
 		case f.FieldID == "project" || f.FieldID == "issuetype":
 		default:
@@ -226,6 +240,11 @@ func loadCreateForm(ctx context.Context, p provider, entry session, requestedIss
 		SiteID:        curSite.ID,
 		ProjectID:     curProj.ID,
 		JiraCreateURL: jiraURL(curSite.URL, "/secure/CreateIssue!default.jspa"),
+	}
+	if !slices.Contains(curSite.Scopes, jiraWriteScope) {
+		form.ReadOnly = true
+		form.Error = "目前站台未授權寫入權限（write:jira-work），無法建立 issue。"
+		return form
 	}
 	types, err := p.issueTypes(ctx, entry.token, curSite.ID, curProj.ID)
 	if err != nil {
@@ -334,22 +353,24 @@ func newApp(p provider, dataDir string) *fiber.App {
 		siteID := c.FormValue("site_id")
 		projectID := c.FormValue("project_id")
 		issueTypeID := c.FormValue("issue_type")
-		if siteID != curSite.ID || projectID != curProj.ID {
-			form := loadCreateForm(c.Context(), p, entry, issueTypeID)
-			if form != nil {
-				form.Error = "提交目標與目前選定的站台或專案不符，未送出變更。"
-			}
-			return c.Status(400).Render("home", homeData(entry, "", form))
-		}
 		form := loadCreateForm(c.Context(), p, entry, issueTypeID)
 		if form == nil {
 			return c.Status(400).Render("home", homeData(entry, "請先選擇站台與專案。", nil))
 		}
-		form.Summary = c.FormValue("summary")
-		form.Description = c.FormValue("description")
-		form.Assignee = c.FormValue("assignee")
-		form.Priority = c.FormValue("priority")
-		form.StoryPoints = c.FormValue("story_points")
+		form.Input = issueInput{
+			Summary:     c.FormValue("summary"),
+			Description: c.FormValue("description"),
+			Assignee:    c.FormValue("assignee"),
+			Priority:    c.FormValue("priority"),
+			StoryPoints: c.FormValue("story_points"),
+		}
+		if siteID != curSite.ID || projectID != curProj.ID {
+			form.Error = "提交目標與目前選定的站台或專案不符，未送出變更。"
+			return c.Status(400).Render("home", homeData(entry, "", form))
+		}
+		if form.ReadOnly {
+			return c.Status(403).Render("home", homeData(entry, "", form))
+		}
 		if form.Error != "" {
 			return c.Status(502).Render("home", homeData(entry, "", form))
 		}
@@ -361,32 +382,39 @@ func newApp(p provider, dataDir string) *fiber.App {
 			form.Error = "此票種包含特殊必填欄位，請使用 Jira 原生畫面開票。"
 			return c.Status(400).Render("home", homeData(entry, "", form))
 		}
-		fields := map[string]any{
-			"project":   map[string]string{"id": curProj.ID},
-			"issuetype": map[string]string{"id": issueTypeID},
-		}
+		draft := issueDraft{ProjectID: curProj.ID, IssueTypeID: issueTypeID}
 		if form.HasSummary {
-			summary := strings.TrimSpace(form.Summary)
-			if form.SummaryRequired && summary == "" {
+			draft.Summary = strings.TrimSpace(form.Input.Summary)
+			if form.SummaryRequired && draft.Summary == "" {
 				form.Error = "請輸入標題。"
 				return c.Status(400).Render("home", homeData(entry, "", form))
 			}
-			if summary != "" {
-				fields["summary"] = summary
+		}
+		if form.HasDescription {
+			if strings.TrimSpace(form.Input.Description) != "" {
+				draft.Description = form.Input.Description
+			} else if form.DescriptionRequired {
+				form.Error = "請輸入描述。"
+				return c.Status(400).Render("home", homeData(entry, "", form))
 			}
 		}
-		if form.HasDescription && strings.TrimSpace(form.Description) != "" {
-			fields["description"] = plainTextToADF(form.Description)
+		if form.HasAssignee {
+			draft.AssigneeAccountID = strings.TrimSpace(form.Input.Assignee)
+			if form.AssigneeRequired && draft.AssigneeAccountID == "" {
+				form.Error = "請選擇負責人。"
+				return c.Status(400).Render("home", homeData(entry, "", form))
+			}
 		}
-		if form.HasAssignee && strings.TrimSpace(form.Assignee) != "" {
-			fields["assignee"] = map[string]string{"accountId": strings.TrimSpace(form.Assignee)}
-		}
-		if form.HasPriority && strings.TrimSpace(form.Priority) != "" {
-			priorityID := strings.TrimSpace(form.Priority)
-			if len(form.Priorities) > 0 {
+		if form.HasPriority {
+			draft.PriorityID = strings.TrimSpace(form.Input.Priority)
+			if form.PriorityRequired && draft.PriorityID == "" {
+				form.Error = "請選擇優先級。"
+				return c.Status(400).Render("home", homeData(entry, "", form))
+			}
+			if draft.PriorityID != "" && len(form.Priorities) > 0 {
 				valid := false
 				for _, opt := range form.Priorities {
-					if opt.ID == priorityID {
+					if opt.ID == draft.PriorityID {
 						valid = true
 						break
 					}
@@ -396,17 +424,24 @@ func newApp(p provider, dataDir string) *fiber.App {
 					return c.Status(400).Render("home", homeData(entry, "", form))
 				}
 			}
-			fields["priority"] = map[string]string{"id": priorityID}
 		}
-		if form.HasStoryPoints && strings.TrimSpace(form.StoryPoints) != "" {
-			pts, err := strconv.ParseFloat(strings.TrimSpace(form.StoryPoints), 64)
-			if err != nil {
-				form.Error = "點數必須為數字。"
+		if form.HasStoryPoints {
+			rawPts := strings.TrimSpace(form.Input.StoryPoints)
+			if form.StoryPointsRequired && rawPts == "" {
+				form.Error = "請輸入點數。"
 				return c.Status(400).Render("home", homeData(entry, "", form))
 			}
-			fields[form.StoryPointsFieldID] = pts
+			if rawPts != "" {
+				pts, err := strconv.ParseFloat(rawPts, 64)
+				if err != nil {
+					form.Error = "點數必須為數字。"
+					return c.Status(400).Render("home", homeData(entry, "", form))
+				}
+				draft.StoryPointsFieldID = form.StoryPointsFieldID
+				draft.StoryPoints = &pts
+			}
 		}
-		created, err := p.createIssue(c.Context(), entry.token, curSite.ID, fields)
+		created, err := p.createIssue(c.Context(), entry.token, curSite.ID, draft)
 		if err != nil {
 			status := 502
 			var je jiraError
@@ -422,11 +457,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		form.CreatedKey = created.Key
 		form.CreatedURL = jiraURL(curSite.URL, "/browse/"+url.PathEscape(created.Key))
-		form.Summary = ""
-		form.Description = ""
-		form.Assignee = ""
-		form.Priority = ""
-		form.StoryPoints = ""
+		form.Input = issueInput{}
 		return c.Render("home", homeData(entry, "", form))
 	})
 	app.Post("/scope/site", func(c fiber.Ctx) error {

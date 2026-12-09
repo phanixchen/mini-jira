@@ -85,7 +85,7 @@
       {{if .CreateForm.Error}}
       <p class="notice notice-err" role="alert">{{.CreateForm.Error}}</p>
       {{end}}
-      {{if .CreateForm.IssueTypes}}
+      {{if and (not .CreateForm.ReadOnly) .CreateForm.IssueTypes}}
       <form class="issue-type-form" method="get" action="/">
         <label>票種
           <select name="issue_type">
@@ -108,37 +108,37 @@
         <input type="hidden" name="issue_type" value="{{.CreateForm.SelectedIssueType}}">
         {{if .CreateForm.HasSummary}}
         <label>標題
-          <input type="text" name="summary" value="{{.CreateForm.Summary}}"{{if .CreateForm.SummaryRequired}} required{{end}}>
+          <input type="text" name="summary" value="{{.CreateForm.Input.Summary}}"{{if .CreateForm.SummaryRequired}} required{{end}}>
         </label>
         {{end}}
         {{if .CreateForm.HasDescription}}
         <label>描述（純文字）
-          <textarea name="description" rows="4">{{.CreateForm.Description}}</textarea>
+          <textarea name="description" rows="4"{{if .CreateForm.DescriptionRequired}} required{{end}}>{{.CreateForm.Input.Description}}</textarea>
         </label>
         {{end}}
         {{if .CreateForm.HasAssignee}}
         <label>負責人
-          <select name="assignee">
+          <select name="assignee"{{if .CreateForm.AssigneeRequired}} required{{end}}>
             <option value="">未指派</option>
             {{range .CreateForm.Assignees}}
-            <option value="{{.AccountID}}"{{if eq $.CreateForm.Assignee .AccountID}} selected{{end}}>{{.DisplayName}}</option>
+            <option value="{{.AccountID}}"{{if eq $.CreateForm.Input.Assignee .AccountID}} selected{{end}}>{{.DisplayName}}</option>
             {{end}}
           </select>
         </label>
         {{end}}
         {{if .CreateForm.HasPriority}}
         <label>優先級
-          <select name="priority">
+          <select name="priority"{{if .CreateForm.PriorityRequired}} required{{end}}>
             <option value="">預設</option>
             {{range .CreateForm.Priorities}}
-            <option value="{{.ID}}"{{if eq $.CreateForm.Priority .ID}} selected{{end}}>{{.Name}}</option>
+            <option value="{{.ID}}"{{if eq $.CreateForm.Input.Priority .ID}} selected{{end}}>{{.Name}}</option>
             {{end}}
           </select>
         </label>
         {{end}}
         {{if .CreateForm.HasStoryPoints}}
         <label>點數
-          <input type="number" step="any" name="story_points" value="{{.CreateForm.StoryPoints}}">
+          <input type="number" step="any" name="story_points" value="{{.CreateForm.Input.StoryPoints}}"{{if .CreateForm.StoryPointsRequired}} required{{end}}>
         </label>
         {{end}}
         <div><button type="submit">建立 Issue</button></div>
