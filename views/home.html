@@ -29,6 +29,13 @@
     .search-forms form { display: flex; gap: 0.5rem; align-items: end; }
     .search-table { width: 100%; border-collapse: collapse; margin-top: 0.75rem; }
     .search-table th, .search-table td { text-align: left; padding: 0.5rem; border-bottom: 1px solid #d0d7de; }
+    .issue-drawer { position: fixed; top: 0; right: 0; width: min(28rem, 92vw); height: 100vh; overflow-y: auto; background: #fff; border-left: 1px solid #d0d7de; box-shadow: -4px 0 16px rgba(0,0,0,0.08); padding: 1.25rem; box-sizing: border-box; }
+    .issue-drawer:empty { display: none; }
+    .drawer-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; }
+    .drawer-meta { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.75rem; font-size: 0.9rem; }
+    .drawer-meta dt { font-weight: 600; color: #57606a; }
+    .drawer-meta dd { margin: 0; }
+    .drawer-desc { white-space: pre-wrap; font-family: inherit; background: #f6f8fa; padding: 0.75rem; border-radius: 4px; }
   </style>
 </head>
 <body>
@@ -234,7 +241,7 @@
       <p>已載入 {{len .Search.Rows}} 筆{{if .Search.FilterName}}（Filter：{{.Search.FilterName}}）{{end}}</p>
       <table class="search-table">
         <thead>
-          <tr><th>Key</th><th>標題</th><th>狀態</th><th>負責人</th><th>Sprint</th></tr>
+          <tr><th>Key</th><th>標題</th><th>狀態</th><th>負責人</th><th>Sprint</th><th>操作</th></tr>
         </thead>
         <tbody>
           {{range .Search.Rows}}
@@ -244,6 +251,7 @@
             <td>{{.Status}}</td>
             <td>{{.Assignee}}</td>
             <td>{{.Sprint}}</td>
+            <td><a href="/issues/{{.Key}}" class="open-drawer" data-issue-key="{{.Key}}">查看</a></td>
           </tr>
           {{end}}
         </tbody>
@@ -335,5 +343,26 @@
     {{else}}<p>沒有可用的 Jira 站台。</p><a href="/login">重新授權</a>{{end}}
     {{else}}<a href="/login">以 Atlassian 帳號登入</a>{{end}}
   </main>
+  <aside id="issue-drawer" class="issue-drawer">{{if .Drawer}}{{template "issue_drawer" .Drawer}}{{end}}</aside>
+  <script>
+    (function () {
+      var drawer = document.getElementById("issue-drawer");
+      if (!drawer || !window.fetch) return;
+      document.addEventListener("click", function (e) {
+        var link = e.target.closest("a.open-drawer");
+        if (!link) return;
+        e.preventDefault();
+        fetch(link.getAttribute("href"), { headers: { "X-Mini-Jira-Drawer": "1" } })
+          .then(function (r) { return r.text(); })
+          .then(function (html) { drawer.innerHTML = html; });
+      });
+      drawer.addEventListener("submit", function (e) {
+        if (!e.target.matches("form[data-close-drawer]")) return;
+        e.preventDefault();
+        fetch("/drawer/close", { method: "POST", headers: { "X-Mini-Jira-Drawer": "1" } })
+          .then(function () { drawer.innerHTML = ""; });
+      });
+    })();
+  </script>
 </body>
 </html>

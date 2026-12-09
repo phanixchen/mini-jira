@@ -36,6 +36,11 @@ type scope struct {
 	boardID   int
 }
 
+type drawerView struct {
+	Issue *issueDetail
+	Error string
+}
+
 type session struct {
 	state     string
 	accountID string
@@ -44,6 +49,7 @@ type session struct {
 	scope     scope
 	board     boardView
 	search    searchView
+	drawer    *drawerView
 	expires   time.Time
 }
 
@@ -457,6 +463,7 @@ func homeData(entry session, message string, createForm *createFormView) fiber.M
 		"Board":          board,
 		"CurrentSprint":  currentSprint,
 		"Search":         search,
+		"Drawer":         entry.drawer,
 		"CreateForm":     createForm,
 	}
 }
@@ -851,6 +858,68 @@ func newApp(p provider, dataDir string) *fiber.App {
 		})
 		return c.Redirect().To("/")
 	})
+	app.Get("/issues/:key", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			return c.Redirect().To("/")
+		}
+		curSite := entry.currentSite()
+		curProj := entry.currentProject()
+		if curSite == nil || curProj == nil {
+			if c.Get("X-Mini-Jira-Drawer") == "1" {
+				return c.Status(400).Render("issue_drawer", &drawerView{Error: "請先選擇站台與專案。"})
+			}
+			return renderHome(c, 400, entry, "請先選擇站台與專案。", nil)
+		}
+		issueKey := strings.TrimSpace(c.Params("key"))
+		detail, err := p.issueDetail(c.Context(), entry.token, issueDetailQuery{
+			siteID:    curSite.ID,
+			siteURL:   curSite.URL,
+			projectID: curProj.ID,
+			boardID:   entry.scope.boardID,
+			issueKey:  issueKey,
+		})
+		status := 200
+		var dv *drawerView
+		if err != nil {
+			if errors.Is(err, errCrossProjectIssue) {
+				status = 403
+				dv = &drawerView{Error: "此票不屬於目前選定的專案。"}
+			} else {
+				status = 502
+				var je jiraError
+				if errors.As(err, &je) && (je.StatusCode == 403 || je.StatusCode == 404) {
+					status = je.StatusCode
+				}
+				dv = &drawerView{Error: "無法讀取票券內容。"}
+			}
+		} else {
+			dv = &drawerView{Issue: &detail}
+			store.update(key, func(e *session) {
+				e.drawer = dv
+			})
+		}
+		if c.Get("X-Mini-Jira-Drawer") == "1" {
+			return c.Status(status).Render("issue_drawer", dv)
+		}
+		entry.drawer = dv
+		return renderHome(c, status, entry, "", loadCreateForm(c.Context(), p, entry, ""))
+	})
+	app.Post("/drawer/close", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			return c.Redirect().To("/")
+		}
+		store.update(key, func(e *session) {
+			e.drawer = nil
+		})
+		if c.Get("X-Mini-Jira-Drawer") == "1" {
+			return c.SendStatus(204)
+		}
+		return c.Redirect().To("/")
+	})
 	app.Post("/issues", func(c fiber.Ctx) error {
 		entry := store.current(c.Cookies(sessionCookie))
 		if entry.token == "" {
@@ -992,6 +1061,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			e.scope = sc
 			e.board = boardView{}
 			e.search = searchView{}
+			e.drawer = nil
 		})
 		if boardErr != nil {
 			return c.Status(502).Render("home", homeData(store.current(key), "無法取得該專案的 Scrum Board 清單。", nil))
@@ -1024,6 +1094,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			e.scope.boardID = boardID
 			e.board = boardView{}
 			e.search = searchView{}
+			e.drawer = nil
 		})
 		return c.Redirect().To("/")
 	})
@@ -1047,6 +1118,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			e.scope.boardID = boardID
 			e.board = boardView{}
 			e.search = searchView{}
+			e.drawer = nil
 		})
 		return c.Redirect().To("/")
 	})

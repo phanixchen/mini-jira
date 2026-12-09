@@ -1642,3 +1642,195 @@ func TestShortcutsIsolateSameNameAcrossAccountSiteAndProject(t *testing.T) {
 		t.Fatalf("expected 404 for invalid shortcut id, got %d", resp.StatusCode)
 	}
 }
+
+func TestIssueDrawerOpens83rdItemAndClosesWithoutRequeryingList(t *testing.T) {
+	searchCalls := 0
+	makeIssues := func(start, count int) []map[string]any {
+		out := make([]map[string]any, 0, count)
+		for i := 0; i < count; i++ {
+			n := start + i
+			out = append(out, map[string]any{
+				"key": fmt.Sprintf("ALP-%d", n),
+				"fields": map[string]any{
+					"summary": fmt.Sprintf("Candidate %d", n),
+					"status":  map[string]any{"name": "To Do"},
+					"project": map[string]any{"id": "100"},
+				},
+			})
+		}
+		return out
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/configuration":
+			fmt.Fprint(w, `{"estimation":{"type":"field","field":{"fieldId":"customfield_10016","displayName":"Story Points"}}}`)
+		case "/ex/jira/site-a/rest/api/3/field":
+			fmt.Fprint(w, `[{"id":"customfield_10020","name":"Sprint","schema":{"custom":"com.pyxis.greenhopper.jira:gh-sprint"}}]`)
+		case "/ex/jira/site-a/rest/api/3/search/jql":
+			searchCalls++
+			var req struct {
+				NextPageToken string `json:"nextPageToken"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.NextPageToken == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"isLast": false, "nextPageToken": "p2", "issues": makeIssues(1, 50)})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"isLast": true, "issues": makeIssues(51, 50)})
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-83":
+			fmt.Fprint(w, `{
+				"id":"8300",
+				"key":"ALP-83",
+				"fields":{
+					"summary":"Candidate 83",
+					"project":{"id":"100"},
+					"status":{"name":"To Do"},
+					"assignee":{"displayName":"Alice"},
+					"priority":{"name":"High"},
+					"customfield_10016":5,
+					"customfield_10020":[{"id":9,"name":"Sprint 9","state":"active"}],
+					"description":{
+						"type":"doc","version":1,
+						"content":[
+							{"type":"paragraph","content":[{"type":"text","text":"Detailed spec for 83","marks":[{"type":"strong"}]}]},
+							{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"Check edge case"}]}]}]}
+						]
+					}
+				}
+			}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-84":
+			fmt.Fprint(w, `{
+				"id":"8400",
+				"key":"ALP-84",
+				"fields":{
+					"summary":"Candidate 84",
+					"project":{"id":"100"},
+					"status":{"name":"In Progress"},
+					"description":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Plain description 84"}]}]}
+				}
+			}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// Load 2 batches = 100 issues
+	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"assignee is EMPTY"}}, sess)
+	postForm(t, app, "/search/more", nil, sess)
+	if searchCalls != 2 {
+		t.Fatalf("expected 2 search calls for 2 batches, got %d", searchCalls)
+	}
+
+	// Open 83rd issue via drawer fragment header (in-place update preserving scroll position)
+	req := httptest.NewRequest("GET", "/issues/ALP-83", nil)
+	req.Header.Set("X-Mini-Jira-Drawer", "1")
+	req.AddCookie(sess)
+	drawerResp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { drawerResp.Body.Close() })
+	drawerBody := readBody(t, drawerResp)
+	if drawerResp.StatusCode != 200 || !strings.Contains(drawerBody, "ALP-83") || !strings.Contains(drawerBody, "Detailed spec for 83") || !strings.Contains(drawerBody, "Check edge case") || !strings.Contains(drawerBody, "Alice") || !strings.Contains(drawerBody, "High") || !strings.Contains(drawerBody, "5") || !strings.Contains(drawerBody, "Sprint 9") || !strings.Contains(drawerBody, "富文字") || !strings.Contains(drawerBody, `href="https://alpha.atlassian.net/browse/ALP-83"`) {
+		t.Fatalf("expected drawer fragment for ALP-83 with rich-format notice and Jira link, got %d:\n%s", drawerResp.StatusCode, drawerBody)
+	}
+
+	// Switch to 84th issue via full GET /issues/ALP-84 -> shows ALP-84 drawer while keeping all 100 rows
+	body84 := readBody(t, visit(t, app, "/issues/ALP-84", sess))
+	if !strings.Contains(body84, "Plain description 84") || !strings.Contains(body84, "已載入 100 筆") {
+		t.Fatalf("expected ALP-84 drawer alongside 100 search rows, got:\n%s", body84)
+	}
+
+	// Close drawer -> 100 rows keep original order and NO re-query was sent to Jira
+	closeResp := postForm(t, app, "/drawer/close", nil, sess)
+	if closeResp.StatusCode/100 != 3 || closeResp.Header.Get("Location") != "/" {
+		t.Fatalf("close drawer: status %d loc %q", closeResp.StatusCode, closeResp.Header.Get("Location"))
+	}
+	afterClose := readBody(t, visit(t, app, "/", sess))
+	if strings.Contains(afterClose, "Plain description 84") || !strings.Contains(afterClose, "已載入 100 筆") {
+		t.Fatalf("expected drawer closed with 100 rows intact, got:\n%s", afterClose)
+	}
+	i1 := strings.Index(afterClose, "ALP-1")
+	i50 := strings.Index(afterClose, "ALP-50")
+	i83 := strings.Index(afterClose, "ALP-83")
+	i100 := strings.Index(afterClose, "ALP-100")
+	if !(i1 >= 0 && i1 < i50 && i50 < i83 && i83 < i100) {
+		t.Fatalf("expected original 100-row order preserved, indices: %d %d %d %d", i1, i50, i83, i100)
+	}
+	if searchCalls != 2 {
+		t.Fatalf("opening/switching/closing drawer must not re-query Jira search, searchCalls=%d", searchCalls)
+	}
+}
+
+func TestIssueDrawerBlocksCrossProjectAndHandlesErrors(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/OTH-9":
+			fmt.Fprint(w, `{"key":"OTH-9","fields":{"summary":"Secret other project","project":{"id":"200"},"description":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Confidential"}]}]}}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-404":
+			http.Error(w, `{"errorMessages":["Issue does not exist"]}`, 404)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// Cross-project issue must be blocked with 403 and never leak content
+	req := httptest.NewRequest("GET", "/issues/OTH-9", nil)
+	req.Header.Set("X-Mini-Jira-Drawer", "1")
+	req.AddCookie(sess)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body := readBody(t, resp)
+	if resp.StatusCode != 403 || !strings.Contains(body, "不屬於目前選定的專案") || strings.Contains(body, "Secret other project") || strings.Contains(body, "Confidential") {
+		t.Fatalf("expected 403 blocking cross-project issue, got %d:\n%s", resp.StatusCode, body)
+	}
+
+	// Missing issue returns 404 with clean error notice
+	resp404 := visit(t, app, "/issues/ALP-404", sess)
+	body404 := readBody(t, resp404)
+	if resp404.StatusCode != 404 || !strings.Contains(body404, "無法讀取票券內容") {
+		t.Fatalf("expected 404 for missing issue, got %d:\n%s", resp404.StatusCode, body404)
+	}
+}

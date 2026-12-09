@@ -81,6 +81,29 @@ type searchPage struct {
 	IsLast        bool
 }
 
+var errCrossProjectIssue = errors.New("issue outside current project")
+
+type issueDetail struct {
+	Key           string
+	Summary       string
+	Status        string
+	Assignee      string
+	Priority      string
+	Points        string
+	Sprint        string
+	Description   string
+	HasRichFormat bool
+	URL           string
+}
+
+type issueDetailQuery struct {
+	siteID    string
+	siteURL   string
+	projectID string
+	boardID   int
+	issueKey  string
+}
+
 type searchRequest struct {
 	siteID        string
 	siteURL       string
@@ -702,6 +725,177 @@ func (p provider) searchIssues(ctx context.Context, token string, req searchRequ
 		Rows:          rows,
 		NextPageToken: res.NextPageToken,
 		IsLast:        isLast,
+	}, nil
+}
+
+func extractADFText(raw any) (string, bool) {
+	if raw == nil {
+		return "", false
+	}
+	if s, ok := raw.(string); ok {
+		return strings.TrimSpace(s), false
+	}
+	var lines []string
+	rich := false
+	var walk func(node any, prefix string) string
+	walk = func(node any, prefix string) string {
+		m, ok := node.(map[string]any)
+		if !ok {
+			return ""
+		}
+		nodeType, _ := m["type"].(string)
+		if marks, ok := m["marks"].([]any); ok && len(marks) > 0 {
+			rich = true
+		}
+		switch nodeType {
+		case "text":
+			t, _ := m["text"].(string)
+			return t
+		case "hardBreak":
+			return "\n"
+		case "mention":
+			rich = true
+			if attrs, ok := m["attrs"].(map[string]any); ok {
+				if text, ok := attrs["text"].(string); ok {
+					return text
+				}
+			}
+			return "@user"
+		case "inlineCard":
+			rich = true
+			if attrs, ok := m["attrs"].(map[string]any); ok {
+				if u, ok := attrs["url"].(string); ok {
+					return u
+				}
+			}
+			return ""
+		case "emoji":
+			rich = true
+			if attrs, ok := m["attrs"].(map[string]any); ok {
+				if text, ok := attrs["text"].(string); ok {
+					return text
+				}
+			}
+			return ""
+		case "doc":
+			if content, ok := m["content"].([]any); ok {
+				for _, child := range content {
+					walk(child, "")
+				}
+			}
+		case "paragraph":
+			var buf strings.Builder
+			if content, ok := m["content"].([]any); ok {
+				for _, child := range content {
+					buf.WriteString(walk(child, ""))
+				}
+			}
+			lines = append(lines, prefix+buf.String())
+		case "heading":
+			rich = true
+			var buf strings.Builder
+			if content, ok := m["content"].([]any); ok {
+				for _, child := range content {
+					buf.WriteString(walk(child, ""))
+				}
+			}
+			lines = append(lines, buf.String())
+		case "bulletList", "orderedList":
+			rich = true
+			if content, ok := m["content"].([]any); ok {
+				for _, child := range content {
+					walk(child, "- ")
+				}
+			}
+		case "listItem":
+			if content, ok := m["content"].([]any); ok {
+				for _, child := range content {
+					walk(child, prefix)
+				}
+			}
+		case "codeBlock", "blockquote", "panel":
+			rich = true
+			if content, ok := m["content"].([]any); ok {
+				var buf strings.Builder
+				for _, child := range content {
+					buf.WriteString(walk(child, ""))
+				}
+				if s := buf.String(); s != "" {
+					lines = append(lines, s)
+				}
+			}
+		case "table", "mediaSingle", "media", "rule":
+			rich = true
+			if content, ok := m["content"].([]any); ok {
+				for _, child := range content {
+					walk(child, "")
+				}
+			}
+		default:
+			if content, ok := m["content"].([]any); ok {
+				var buf strings.Builder
+				for _, child := range content {
+					buf.WriteString(walk(child, prefix))
+				}
+				return buf.String()
+			}
+		}
+		return ""
+	}
+	walk(raw, "")
+	return strings.TrimSpace(strings.Join(lines, "\n")), rich
+}
+
+func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQuery) (issueDetail, error) {
+	var res struct {
+		Key    string         `json:"key"`
+		Fields map[string]any `json:"fields"`
+	}
+	path := fmt.Sprintf("/rest/api/3/issue/%s", url.PathEscape(q.issueKey))
+	if err := p.getJiraJSON(ctx, token, q.siteID, path, &res); err != nil {
+		return issueDetail{}, err
+	}
+	if id := nestedString(res.Fields, "project", "id"); id != "" && id != q.projectID {
+		return issueDetail{}, errCrossProjectIssue
+	}
+	key := res.Key
+	if key == "" {
+		key = q.issueKey
+	}
+	summary, _ := res.Fields["summary"].(string)
+	status := nestedString(res.Fields, "status", "name")
+	if status == "" {
+		status = "未分類"
+	}
+	assignee := nestedString(res.Fields, "assignee", "displayName")
+	if assignee == "" {
+		assignee = "未指派"
+	}
+	priority := nestedString(res.Fields, "priority", "name")
+	if priority == "" {
+		priority = "未設定"
+	}
+	pointsField := "customfield_10016"
+	if q.boardID > 0 {
+		pointsField = p.boardEstimationField(ctx, token, q.siteID, q.boardID)
+	}
+	points := ""
+	if num, ok := res.Fields[pointsField].(float64); ok {
+		points = strconv.FormatFloat(num, 'f', -1, 64)
+	}
+	sprintField := p.sprintFieldID(ctx, token, q.siteID)
+	desc, rich := extractADFText(res.Fields["description"])
+	return issueDetail{
+		Key:           key,
+		Summary:       summary,
+		Status:        status,
+		Assignee:      assignee,
+		Priority:      priority,
+		Points:        points,
+		Sprint:        extractSprintName(res.Fields[sprintField]),
+		Description:   desc,
+		HasRichFormat: rich,
+		URL:           jiraURL(q.siteURL, "/browse/"+url.PathEscape(key)),
 	}, nil
 }
 
