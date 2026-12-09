@@ -3,13 +3,15 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/gofiber/fiber/v3"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/gofiber/fiber/v3"
 )
 
 func TestHomeOffersLogin(t *testing.T) {
@@ -25,11 +27,13 @@ func TestHomeOffersLogin(t *testing.T) {
 	}
 }
 
-func visit(t *testing.T, app *fiber.App, path string, cookie *http.Cookie) *http.Response {
+func visit(t *testing.T, app *fiber.App, path string, cookies ...*http.Cookie) *http.Response {
 	t.Helper()
 	req := httptest.NewRequest("GET", path, nil)
-	if cookie != nil {
-		req.AddCookie(cookie)
+	for _, cookie := range cookies {
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
 	}
 	resp, err := app.Test(req)
 	if err != nil {
@@ -96,8 +100,13 @@ func TestProviderFailureLeavesBrowserSignedOut(t *testing.T) {
 			app := newApp(provider{clientID: "demo", client: upstream.Client(), tokenURL: upstream.URL + "/oauth/token", resourcesURL: upstream.URL + "/oauth/token/accessible-resources"})
 			cookie, state := startLogin(t, app)
 			resp := visit(t, app, "/oauth/callback?code=granted&state="+url.QueryEscape(state), cookie)
-			if resp.StatusCode != 502 || len(resp.Cookies()) != 0 {
-				t.Fatal("provider failure created a session")
+			if resp.StatusCode != 502 {
+				t.Fatalf("provider failure returned %d", resp.StatusCode)
+			}
+			for _, cookie := range resp.Cookies() {
+				if cookie.Name == sessionCookie {
+					t.Fatal("provider failure created a session")
+				}
 			}
 			body, err := io.ReadAll(resp.Body)
 			if err != nil || !strings.Contains(string(body), `href="/login"`) || strings.Contains(string(body), "upstream detail") {
@@ -135,14 +144,30 @@ func TestAuthorizedBrowserSeesJiraSites(t *testing.T) {
 			defer upstream.Close()
 			app := newApp(provider{clientID: "demo", secret: "demo-secret", tokenURL: upstream.URL + "/oauth/token", resourcesURL: upstream.URL + "/oauth/token/accessible-resources", client: upstream.Client()})
 			cookie, state := startLogin(t, app)
-			callback := visit(t, app, "/oauth/callback?code=granted&state="+url.QueryEscape(state), cookie)
-			if callback.Header.Get("Location") != "/" || len(callback.Cookies()) != 1 {
+			jar, _ := cookiejar.New(nil)
+			local, _ := url.Parse(callbackURL)
+			jar.SetCookies(local, []*http.Cookie{cookie})
+			loginURL := local.ResolveReference(&url.URL{Path: "/login"})
+			second := visit(t, app, "/login", jar.Cookies(loginURL)...)
+			jar.SetCookies(loginURL, second.Cookies())
+			secondRedirect, err := second.Location()
+			if err != nil {
+				t.Fatal(err)
+			}
+			callback := visit(t, app, "/oauth/callback?code=granted&state="+url.QueryEscape(state), jar.Cookies(local)...)
+			if callback.Header.Get("Location") != "/" {
 				t.Fatal("expected authenticated redirect")
 			}
-			home := visit(t, app, "/", callback.Cookies()[0])
+			jar.SetCookies(local, callback.Cookies())
+			homeURL := local.ResolveReference(&url.URL{Path: "/"})
+			home := visit(t, app, "/", jar.Cookies(homeURL)...)
 			body, err := io.ReadAll(home.Body)
 			if err != nil || home.StatusCode != 200 || !strings.Contains(string(body), tc.want) || strings.Contains(string(body), "Wiki only") || strings.Contains(string(body), "private-access") {
 				t.Fatalf("unexpected site page: %s", body)
+			}
+			secondState := secondRedirect.Query().Get("state")
+			if got := visit(t, app, "/oauth/callback?code=granted&state="+url.QueryEscape(secondState), jar.Cookies(local)...); got.Header.Get("Location") != "/" {
+				t.Fatal("second tab could not finish its own login")
 			}
 		})
 	}

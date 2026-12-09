@@ -18,6 +18,6 @@ func main() {
 	if p.clientID == "" || p.secret == "" {
 		log.Fatal("請設定 ATLASSIAN_CLIENT_ID 和 ATLASSIAN_CLIENT_SECRET。")
 	}
-	log.Println("Mini Jira: http://localhost:3000")
-	log.Fatal(newApp(p).Listen("127.0.0.1:3000"))
+	log.Println("Mini Jira:", baseURL)
+	log.Fatal(newApp(p).Listen("127.0.0.1:" + port))
 }
