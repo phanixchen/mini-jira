@@ -2645,3 +2645,182 @@ func TestScheduleRequiresTargetSprintBlocksCrossScopeAndSurfacesFailure(t *testi
 		t.Fatalf("expected 403 error without success notice, got %d:\n%s", rejResp.StatusCode, rejBody)
 	}
 }
+
+func TestCreateIssueFromBoardAndListSprintDefaults(t *testing.T) {
+	createdCount := 0
+	var sprintAdds []string
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			fmt.Fprint(w, `{"total":0,"issues":[]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes":
+			fmt.Fprint(w, `{"issueTypes":[{"id":"10001","name":"Story","subtask":false}]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes/10001":
+			fmt.Fprint(w, `{"fields":[{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string","system":"summary"}}]}`)
+		case "/ex/jira/site-a/rest/api/3/issue":
+			createdCount++
+			w.WriteHeader(201)
+			fmt.Fprintf(w, `{"id":"%d","key":"ALP-%d"}`, 500+createdCount, 50+createdCount)
+		case "/ex/jira/site-a/rest/agile/1.0/sprint/51/issue":
+			var body struct {
+				Issues []string `json:"issues"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sprintAdds = append(sprintAdds, body.Issues...)
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+	visit(t, app, "/", sess)
+
+	// Opening create form from board pre-checks target Sprint 51
+	boardCreate := readBody(t, visit(t, app, "/?create_from=board", sess))
+	if !strings.Contains(boardCreate, "Sprint 51") || !strings.Contains(boardCreate, `name="add_to_sprint" value="1" checked`) {
+		t.Fatalf("expected board create entry to pre-select Sprint 51, got:\n%s", boardCreate)
+	}
+
+	// Opening create form from list leaves add_to_sprint unchecked
+	listCreate := readBody(t, visit(t, app, "/?create_from=list", sess))
+	if !strings.Contains(listCreate, "Sprint 51") || !strings.Contains(listCreate, `name="add_to_sprint" value="1">`) || strings.Contains(listCreate, `name="add_to_sprint" value="1" checked`) {
+		t.Fatalf("expected list create entry to leave Sprint 51 unchecked, got:\n%s", listCreate)
+	}
+
+	// Create without scheduling -> only creates issue, does not call sprint API
+	resp1 := postForm(t, app, "/issues", url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+		"issue_type": {"10001"},
+		"summary":    {"Unscheduled from list"},
+	}, sess)
+	if resp1.StatusCode != 200 || createdCount != 1 || len(sprintAdds) != 0 {
+		t.Fatalf("expected unscheduled create only, status=%d created=%d sprintAdds=%v", resp1.StatusCode, createdCount, sprintAdds)
+	}
+
+	// Create with add_to_sprint=1 -> creates issue AND adds to Sprint 51
+	resp2 := postForm(t, app, "/issues", url.Values{
+		"site_id":       {"site-a"},
+		"project_id":    {"100"},
+		"issue_type":    {"10001"},
+		"summary":       {"Scheduled from board"},
+		"add_to_sprint": {"1"},
+		"sprint_id":     {"51"},
+	}, sess)
+	body2 := readBody(t, resp2)
+	if resp2.StatusCode != 200 || createdCount != 2 || len(sprintAdds) != 1 || sprintAdds[0] != "ALP-52" || !strings.Contains(body2, "ALP-52") || !strings.Contains(body2, "Sprint 51") {
+		t.Fatalf("expected scheduled create in Sprint 51, status=%d created=%d sprintAdds=%v:\n%s", resp2.StatusCode, createdCount, sprintAdds, body2)
+	}
+}
+
+func TestCreateIssuePartialFailureRetrySchedulesSameIssueWithoutDuplicate(t *testing.T) {
+	createdCount := 0
+	failSprint := true
+	var retriedIssues []string
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			fmt.Fprint(w, `{"total":0,"issues":[]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes":
+			fmt.Fprint(w, `{"issueTypes":[{"id":"10001","name":"Story","subtask":false}]}`)
+		case "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes/10001":
+			fmt.Fprint(w, `{"fields":[{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string","system":"summary"}}]}`)
+		case "/ex/jira/site-a/rest/api/3/issue":
+			createdCount++
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"id":"600","key":"ALP-60"}`)
+		case "/ex/jira/site-a/rest/agile/1.0/sprint/51/issue":
+			var body struct {
+				Issues []string `json:"issues"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			retriedIssues = append(retriedIssues, body.Issues...)
+			if failSprint {
+				w.WriteHeader(503)
+				fmt.Fprint(w, `{"errorMessages":["Sprint service temporarily down"]}`)
+				return
+			}
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+	visit(t, app, "/", sess)
+
+	// Step 1: Create succeeds (ALP-60) but add-to-sprint fails (503) -> shows key, Jira link, target Sprint 51, error, and retry button
+	resp := postForm(t, app, "/issues", url.Values{
+		"site_id":       {"site-a"},
+		"project_id":    {"100"},
+		"issue_type":    {"10001"},
+		"summary":       {"Partial failure issue"},
+		"add_to_sprint": {"1"},
+		"sprint_id":     {"51"},
+	}, sess)
+	body := readBody(t, resp)
+	if resp.StatusCode != 502 || !strings.Contains(body, "ALP-60") || !strings.Contains(body, `href="https://alpha.atlassian.net/browse/ALP-60"`) || !strings.Contains(body, "Sprint 51") || !strings.Contains(body, "Sprint service temporarily down") || !strings.Contains(body, `action="/issues/retry-sprint"`) {
+		t.Fatalf("expected partial failure notice with key, link, sprint, error, and retry form, got %d:\n%s", resp.StatusCode, body)
+	}
+
+	// Step 2: Retry with mismatched key/sprint is rejected with 400
+	if bad := postForm(t, app, "/issues/retry-sprint", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "issue_key": {"ALP-99"}, "sprint_id": {"51"}}, sess); bad.StatusCode != 400 {
+		t.Fatalf("expected 400 for mismatched retry key, got %d", bad.StatusCode)
+	}
+
+	// Step 3: Retry succeeds -> adds same ALP-60 to Sprint 51, total issues created remains 1
+	failSprint = false
+	retryResp := postForm(t, app, "/issues/retry-sprint", url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+		"issue_key":  {"ALP-60"},
+		"sprint_id":  {"51"},
+	}, sess)
+	retryBody := readBody(t, retryResp)
+	if retryResp.StatusCode != 200 || !strings.Contains(retryBody, "ALP-60") || !strings.Contains(retryBody, "Sprint 51") || strings.Contains(retryBody, `action="/issues/retry-sprint"`) {
+		t.Fatalf("expected retry success clearing retry banner, got %d:\n%s", retryResp.StatusCode, retryBody)
+	}
+	if createdCount != 1 {
+		t.Fatalf("retry must NOT create a second issue, createdCount=%d", createdCount)
+	}
+	if len(retriedIssues) != 2 || retriedIssues[0] != "ALP-60" || retriedIssues[1] != "ALP-60" {
+		t.Fatalf("expected both sprint attempts to target ALP-60, got %v", retriedIssues)
+	}
+}

@@ -70,17 +70,27 @@ type pendingSwitch struct {
 	TargetLabel string
 }
 
+type pendingSprintRetry struct {
+	SiteID     string
+	ProjectID  string
+	IssueKey   string
+	IssueURL   string
+	SprintID   int
+	SprintName string
+}
+
 type session struct {
-	state         string
-	accountID     string
-	token         string
-	sites         []site
-	scope         scope
-	board         boardView
-	search        searchView
-	drawer        *drawerView
-	pendingSwitch *pendingSwitch
-	expires       time.Time
+	state              string
+	accountID          string
+	token              string
+	sites              []site
+	scope              scope
+	board              boardView
+	search             searchView
+	drawer             *drawerView
+	pendingSwitch      *pendingSwitch
+	pendingSprintRetry *pendingSprintRetry
+	expires            time.Time
 }
 
 type sessions struct {
@@ -128,6 +138,7 @@ func (e *session) clearViews() {
 	e.search = searchView{}
 	e.drawer = nil
 	e.pendingSwitch = nil
+	e.pendingSprintRetry = nil
 }
 
 func (e session) activeBoardScope() (*site, *project, *board, bool) {
@@ -214,6 +225,11 @@ type createFormView struct {
 	SpecialRequiredFields []string
 	JiraCreateURL         string
 	Input                 issueInput
+	CreateFrom            string
+	TargetSprint          *sprint
+	AddToSprint           bool
+	CreatedSprintName     string
+	PendingRetry          *pendingSprintRetry
 	Error                 string
 	CreatedKey            string
 	CreatedURL            string
@@ -502,6 +518,21 @@ func jiraWriteError(err error, prefix, fallback string) (int, string) {
 	return 502, fallback
 }
 
+func resolveTargetSprint(entry session) *sprint {
+	if _, _, _, ok := entry.activeBoardScope(); !ok || !entry.board.matches(entry.scope) {
+		return nil
+	}
+	if sp := entry.board.currentSprint(); sp != nil {
+		copied := *sp
+		return &copied
+	}
+	if len(entry.board.Sprints) == 1 {
+		copied := entry.board.Sprints[0]
+		return &copied
+	}
+	return nil
+}
+
 func populateDrawerTargetSprint(entry session, curSite *site, dv *drawerView) {
 	if dv == nil || dv.Issue == nil {
 		return
@@ -524,14 +555,8 @@ func populateDrawerTargetSprint(entry session, curSite *site, dv *drawerView) {
 		dv.ScheduleDisabledReason = "目前沒有進行中的 Sprint，無法加入 Sprint。"
 		return
 	}
-	if sp := entry.board.currentSprint(); sp != nil {
-		copied := *sp
-		dv.TargetSprint = &copied
-		return
-	}
-	if len(entry.board.Sprints) == 1 {
-		copied := entry.board.Sprints[0]
-		dv.TargetSprint = &copied
+	if sp := resolveTargetSprint(entry); sp != nil {
+		dv.TargetSprint = sp
 		return
 	}
 	dv.ScheduleDisabledReason = "目前有多個進行中的 Sprint，請先在看板選擇目標 Sprint。"
@@ -698,15 +723,24 @@ func jiraURL(siteURL, path string) string {
 }
 
 func loadCreateForm(ctx context.Context, p provider, entry session, requestedIssueType string) *createFormView {
+	return loadCreateFormFrom(ctx, p, entry, requestedIssueType, "")
+}
+
+func loadCreateFormFrom(ctx context.Context, p provider, entry session, requestedIssueType, createFrom string) *createFormView {
 	curSite := entry.currentSite()
 	curProj := entry.currentProject()
 	if curSite == nil || curProj == nil {
 		return nil
 	}
+	targetSprint := resolveTargetSprint(entry)
 	form := &createFormView{
 		SiteID:        curSite.ID,
 		ProjectID:     curProj.ID,
 		JiraCreateURL: jiraURL(curSite.URL, "/secure/CreateIssue!default.jspa"),
+		CreateFrom:    createFrom,
+		TargetSprint:  targetSprint,
+		AddToSprint:   createFrom == "board" && targetSprint != nil,
+		PendingRetry:  entry.pendingSprintRetry,
 	}
 	if !slices.Contains(curSite.Scopes, jiraWriteScope) {
 		form.ReadOnly = true
@@ -832,7 +866,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 				})
 			}
 		}
-		form := loadCreateForm(c.Context(), p, entry, c.Query("issue_type"))
+		form := loadCreateFormFrom(c.Context(), p, entry, c.Query("issue_type"), c.Query("create_from"))
 		return renderHome(c, 200, entry, "", form)
 	})
 	app.Post("/shortcuts", func(c fiber.Ctx) error {
@@ -1370,7 +1404,8 @@ func newApp(p provider, dataDir string) *fiber.App {
 		return c.Redirect().To("/")
 	})
 	app.Post("/issues", func(c fiber.Ctx) error {
-		entry := store.current(c.Cookies(sessionCookie))
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
 		if entry.token == "" {
 			return c.Redirect().To("/")
 		}
@@ -1382,10 +1417,13 @@ func newApp(p provider, dataDir string) *fiber.App {
 		siteID := c.FormValue("site_id")
 		projectID := c.FormValue("project_id")
 		issueTypeID := c.FormValue("issue_type")
-		form := loadCreateForm(c.Context(), p, entry, issueTypeID)
+		createFrom := c.FormValue("create_from")
+		addToSprint := c.FormValue("add_to_sprint") == "1"
+		form := loadCreateFormFrom(c.Context(), p, entry, issueTypeID, createFrom)
 		if form == nil {
 			return c.Status(400).Render("home", homeData(entry, "請先選擇站台與專案。", nil))
 		}
+		form.AddToSprint = addToSprint
 		form.Input = issueInput{
 			Summary:     c.FormValue("summary"),
 			Description: c.FormValue("description"),
@@ -1410,6 +1448,17 @@ func newApp(p provider, dataDir string) *fiber.App {
 		if len(form.SpecialRequiredFields) > 0 {
 			form.Error = "此票種包含特殊必填欄位，請使用 Jira 原生畫面開票。"
 			return c.Status(400).Render("home", homeData(entry, "", form))
+		}
+		if addToSprint {
+			if form.TargetSprint == nil {
+				form.Error = "目前沒有可用的目標 Sprint，請取消勾選或先選擇 Sprint。"
+				return renderHome(c, 400, entry, "", form)
+			}
+			sprintID, err := strconv.Atoi(strings.TrimSpace(c.FormValue("sprint_id")))
+			if err != nil || sprintID != form.TargetSprint.ID {
+				form.Error = "目標 Sprint 與目前看板選定不符，未送出建立。"
+				return renderHome(c, 400, entry, "", form)
+			}
 		}
 		draft := issueDraft{ProjectID: curProj.ID, IssueTypeID: issueTypeID}
 		if form.HasSummary {
@@ -1487,6 +1536,84 @@ func newApp(p provider, dataDir string) *fiber.App {
 		form.CreatedKey = created.Key
 		form.CreatedURL = jiraURL(curSite.URL, "/browse/"+url.PathEscape(created.Key))
 		form.Input = issueInput{}
+		if addToSprint && form.TargetSprint != nil {
+			if err := p.addIssueToSprint(c.Context(), entry.token, curSite.ID, form.TargetSprint.ID, created.Key); err != nil {
+				status, msg := jiraWriteError(err, "已建立票，但加入 Sprint 失敗：", "已建立票，但無法連線至 Jira 加入 Sprint。")
+				retry := &pendingSprintRetry{
+					SiteID:     curSite.ID,
+					ProjectID:  curProj.ID,
+					IssueKey:   created.Key,
+					IssueURL:   form.CreatedURL,
+					SprintID:   form.TargetSprint.ID,
+					SprintName: form.TargetSprint.Name,
+				}
+				store.update(key, func(e *session) {
+					e.pendingSprintRetry = retry
+				})
+				entry.pendingSprintRetry = retry
+				form.PendingRetry = retry
+				form.Error = msg
+				return renderHome(c, status, entry, "", form)
+			}
+			form.CreatedSprintName = form.TargetSprint.Name
+		}
+		store.update(key, func(e *session) {
+			e.pendingSprintRetry = nil
+		})
+		entry.pendingSprintRetry = nil
+		form.PendingRetry = nil
+		return renderHome(c, 200, entry, "", form)
+	})
+	app.Post("/issues/retry-sprint", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			return c.Redirect().To("/")
+		}
+		curSite := entry.currentSite()
+		curProj := entry.currentProject()
+		if curSite == nil || curProj == nil {
+			return renderHome(c, 400, entry, "請先選擇站台與專案。", nil)
+		}
+		form := loadCreateForm(c.Context(), p, entry, "")
+		retry := entry.pendingSprintRetry
+		if retry == nil {
+			if form != nil {
+				form.Error = "目前沒有待重試的 Sprint 排程。"
+			}
+			return renderHome(c, 400, entry, "", form)
+		}
+		sprintID, err := strconv.Atoi(strings.TrimSpace(c.FormValue("sprint_id")))
+		if c.FormValue("site_id") != retry.SiteID || c.FormValue("project_id") != retry.ProjectID || c.FormValue("issue_key") != retry.IssueKey || err != nil || sprintID != retry.SprintID || retry.SiteID != curSite.ID || retry.ProjectID != curProj.ID {
+			if form != nil {
+				form.Error = "重試目標與原建立的票或 Sprint 不符，未送出排程。"
+			}
+			return renderHome(c, 400, entry, "", form)
+		}
+		if !slices.Contains(curSite.Scopes, jiraWriteScope) {
+			if form != nil {
+				form.Error = "目前站台未授權寫入權限（write:jira-work），無法加入 Sprint。"
+			}
+			return renderHome(c, 403, entry, "", form)
+		}
+		if err := p.addIssueToSprint(c.Context(), entry.token, retry.SiteID, retry.SprintID, retry.IssueKey); err != nil {
+			status, msg := jiraWriteError(err, "重試加入 Sprint 失敗：", "無法連線至 Jira 加入 Sprint。")
+			if form != nil {
+				form.Error = msg
+				form.PendingRetry = retry
+			}
+			return renderHome(c, status, entry, "", form)
+		}
+		store.update(key, func(e *session) {
+			e.pendingSprintRetry = nil
+		})
+		entry.pendingSprintRetry = nil
+		if form != nil {
+			form.PendingRetry = nil
+			form.CreatedKey = retry.IssueKey
+			form.CreatedURL = retry.IssueURL
+			form.CreatedSprintName = retry.SprintName
+		}
 		return renderHome(c, 200, entry, "", form)
 	})
 	guardUnsavedSwitch := func(c fiber.Ctx, key string, entry session, target pendingSwitch) (bool, error) {

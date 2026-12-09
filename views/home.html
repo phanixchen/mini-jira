@@ -111,9 +111,12 @@
     <section class="sprint-board" aria-label="Sprint 看板">
       <div class="board-header">
         <h2>Sprint 看板{{if .CurrentSprint}} — {{.CurrentSprint.Name}}{{end}}</h2>
-        <form method="post" action="/board/reload">
-          <button type="submit">重新載入看板</button>
-        </form>
+        <div style="display: flex; gap: 0.75rem; align-items: center;">
+          <a href="/?create_from=board#create-issue">從看板開票</a>
+          <form method="post" action="/board/reload">
+            <button type="submit">重新載入看板</button>
+          </form>
+        </div>
       </div>
       {{if .Board.Error}}
       <p class="notice notice-err" role="alert">{{.Board.Error}}</p>
@@ -163,11 +166,14 @@
     <section class="issue-search" aria-label="專案查詢">
       <div class="board-header">
         <h2>查詢目前專案（{{.CurrentProject.Name}}）</h2>
-        {{if .Search.Searched}}
-        <form method="post" action="/search/reload">
-          <button type="submit">重新查詢</button>
-        </form>
-        {{end}}
+        <div style="display: flex; gap: 0.75rem; align-items: center;">
+          <a href="/?create_from=list#create-issue">從清單開票</a>
+          {{if .Search.Searched}}
+          <form method="post" action="/search/reload">
+            <button type="submit">重新查詢</button>
+          </form>
+          {{end}}
+        </div>
       </div>
       <div class="shortcuts-section" style="margin-bottom: 1rem;">
         <h3>專案捷徑</h3>
@@ -283,18 +289,31 @@
     </section>
     {{end}}
     {{if .CreateForm}}
-    <section class="create-issue" aria-label="建立 Issue">
+    <section id="create-issue" class="create-issue" aria-label="建立 Issue">
       <h2>在 {{.CurrentProject.Name}} 開立新票</h2>
-      {{if .CreateForm.CreatedKey}}
+      {{if and .CreateForm.CreatedKey (not .CreateForm.PendingRetry)}}
       <p class="notice notice-ok" role="status">
-        已建立 <strong>{{.CreateForm.CreatedKey}}</strong>{{if .CreateForm.CreatedURL}} — <a href="{{.CreateForm.CreatedURL}}" target="_blank" rel="noopener">開啟 Jira 原頁</a>{{end}}
+        已建立 <strong>{{.CreateForm.CreatedKey}}</strong>{{if .CreateForm.CreatedSprintName}}並加入 Sprint：<strong>{{.CreateForm.CreatedSprintName}}</strong>{{end}}{{if .CreateForm.CreatedURL}} — <a href="{{.CreateForm.CreatedURL}}" target="_blank" rel="noopener">開啟 Jira 原頁</a>{{end}}
       </p>
       {{end}}
-      {{if .CreateForm.Error}}
+      {{if .CreateForm.PendingRetry}}
+      <div class="notice notice-err" role="alert">
+        <p>已建立 <strong>{{.CreateForm.PendingRetry.IssueKey}}</strong>{{if .CreateForm.PendingRetry.IssueURL}}（<a href="{{.CreateForm.PendingRetry.IssueURL}}" target="_blank" rel="noopener">開啟 Jira 原頁</a>）{{end}}，但尚未加入目標 Sprint：<strong>{{.CreateForm.PendingRetry.SprintName}}</strong>。</p>
+        {{if .CreateForm.Error}}<p>{{.CreateForm.Error}}</p>{{end}}
+        <form method="post" action="/issues/retry-sprint">
+          <input type="hidden" name="site_id" value="{{.CreateForm.PendingRetry.SiteID}}">
+          <input type="hidden" name="project_id" value="{{.CreateForm.PendingRetry.ProjectID}}">
+          <input type="hidden" name="issue_key" value="{{.CreateForm.PendingRetry.IssueKey}}">
+          <input type="hidden" name="sprint_id" value="{{.CreateForm.PendingRetry.SprintID}}">
+          <button type="submit">重試加入 Sprint（{{.CreateForm.PendingRetry.SprintName}}）</button>
+        </form>
+      </div>
+      {{else if .CreateForm.Error}}
       <p class="notice notice-err" role="alert">{{.CreateForm.Error}}</p>
       {{end}}
       {{if and (not .CreateForm.ReadOnly) .CreateForm.IssueTypes}}
       <form class="issue-type-form" method="get" action="/">
+        {{if .CreateForm.CreateFrom}}<input type="hidden" name="create_from" value="{{.CreateForm.CreateFrom}}">{{end}}
         <label>票種
           <select name="issue_type">
             {{range .CreateForm.IssueTypes}}
@@ -314,6 +333,16 @@
         <input type="hidden" name="site_id" value="{{.CreateForm.SiteID}}">
         <input type="hidden" name="project_id" value="{{.CreateForm.ProjectID}}">
         <input type="hidden" name="issue_type" value="{{.CreateForm.SelectedIssueType}}">
+        {{if .CreateForm.CreateFrom}}<input type="hidden" name="create_from" value="{{.CreateForm.CreateFrom}}">{{end}}
+        {{if .CreateForm.TargetSprint}}
+        <input type="hidden" name="sprint_id" value="{{.CreateForm.TargetSprint.ID}}">
+        <label style="flex-direction: row; align-items: center; gap: 0.5rem;">
+          <input type="checkbox" name="add_to_sprint" value="1"{{if .CreateForm.AddToSprint}} checked{{end}}>
+          加入目標 Sprint：{{.CreateForm.TargetSprint.Name}}
+        </label>
+        {{else}}
+        <p style="font-size: 0.85rem; color: #57606a; margin: 0;">目前無目標 Sprint，將建立未排入 Sprint 的票。</p>
+        {{end}}
         {{if .CreateForm.HasSummary}}
         <label>標題
           <input type="text" name="summary" value="{{.CreateForm.Input.Summary}}"{{if .CreateForm.SummaryRequired}} required{{end}}>
