@@ -25,9 +25,42 @@ type prefStore struct {
 	dataDir string
 }
 
-func (ps *prefStore) path(accountID string) string {
+func accountDirPath(dataDir, accountID string) string {
 	sum := sha256.Sum256([]byte(accountID))
-	return filepath.Join(ps.dataDir, "accounts", hex.EncodeToString(sum[:]), "preferences.json")
+	return filepath.Join(dataDir, "accounts", hex.EncodeToString(sum[:]))
+}
+
+func writeJSONAtomic(path, tmpPattern string, v any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), tmpPattern)
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func (ps *prefStore) path(accountID string) string {
+	return filepath.Join(accountDirPath(ps.dataDir, accountID), "preferences.json")
 }
 
 func (ps *prefStore) load(accountID string) (accountPrefs, error) {
@@ -68,33 +101,7 @@ func (ps *prefStore) update(accountID string, fn func(*accountPrefs)) error {
 		prefs.Sites = make(map[string]sitePrefs)
 	}
 	fn(&prefs)
-	p := ps.path(accountID)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(prefs, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(p), "preferences-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, p); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	return nil
+	return writeJSONAtomic(ps.path(accountID), "preferences-*.tmp", prefs)
 }
 
 func (ps *prefStore) saveSite(accountID, siteID string) error {

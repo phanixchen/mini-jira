@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +11,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -1494,35 +1498,26 @@ func TestShortcutsPersistRenameEditAndExecuteLiveFilter(t *testing.T) {
 	}
 
 	// Verify 3 UUID JSON files exist under hashed accountId / cloudId / projectId
-	scDir := shortcutDirPath(dataDir, "acct-1", "site-a", "100")
+	acctHash := sha256.Sum256([]byte("acct-1"))
+	scDir := filepath.Join(dataDir, "accounts", hex.EncodeToString(acctHash[:]), "sites", "site-a", "projects", "100", "shortcuts")
 	entries, err := os.ReadDir(scDir)
 	if err != nil || len(entries) != 3 {
 		t.Fatalf("expected 3 shortcut json files in %s, got %d err=%v", scDir, len(entries), err)
 	}
 
-	// Find UUIDs for the two JQL shortcuts and Filter shortcut from home page
+	// Extract UUIDs from rendered home page form actions (public web seam)
 	home := readBody(t, visit(t, app, "/", sess))
-	if !strings.Contains(home, "未指派") || !strings.Contains(home, "高優先") || !strings.Contains(home, "常用 Filter") {
-		t.Fatalf("expected all 3 shortcuts rendered on home, got:\n%s", home)
-	}
-
-	// Load shortcuts to get their IDs via the store path
-	store := &shortcutStore{dataDir: dataDir}
-	list, err := store.list("acct-1", "site-a", "100")
-	if err != nil || len(list) != 3 {
-		t.Fatalf("list shortcuts: len=%d err=%v", len(list), err)
-	}
-	var jql1ID, jql2ID, filterID string
-	for _, sc := range list {
-		switch sc.Name {
-		case "未指派":
-			jql1ID = sc.ID
-		case "高優先":
-			jql2ID = sc.ID
-		case "常用 Filter":
-			filterID = sc.ID
+	extractShortcutID := func(html, label string) string {
+		re := regexp.MustCompile(`action="/shortcuts/([0-9a-f-]{36})/run"[^>]*>\s*<button[^>]*>` + regexp.QuoteMeta(label) + `</button>`)
+		m := re.FindStringSubmatch(html)
+		if len(m) != 2 {
+			t.Fatalf("could not find shortcut %q in page:\n%s", label, html)
 		}
+		return m[1]
 	}
+	jql1ID := extractShortcutID(home, "未指派")
+	jql2ID := extractShortcutID(home, "高優先")
+	filterID := extractShortcutID(home, "常用 Filter")
 
 	// Rename + edit JQL shortcut 1 -> preserves UUID (still 3 files), does not touch shortcut 2
 	if resp := postForm(t, app, "/shortcuts/"+jql1ID+"/update", url.Values{"name": {"待認領"}, "jql": {"assignee is EMPTY AND status = Open"}}, sess); resp.StatusCode/100 != 3 {

@@ -2,8 +2,6 @@ package main
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +12,22 @@ import (
 	"sync"
 	"time"
 )
+
+var errEmptyShortcutJQL = errors.New("empty shortcut JQL")
+
+type shortcutScope struct {
+	accountID string
+	siteID    string
+	projectID string
+}
+
+func (s shortcutScope) valid(dataDir string) bool {
+	return dataDir != "" && s.accountID != "" && isSafePathSegment(s.siteID) && isSafePathSegment(s.projectID)
+}
+
+func (s shortcutScope) dir(dataDir string) string {
+	return filepath.Join(accountDirPath(dataDir, s.accountID), "sites", s.siteID, "projects", s.projectID, "shortcuts")
+}
 
 type queryShortcut struct {
 	ID        string    `json:"id"`
@@ -64,54 +78,32 @@ func isSafePathSegment(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, `/\:*?"<>|`)
 }
 
-func shortcutDirPath(dataDir, accountID, siteID, projectID string) string {
-	sum := sha256.Sum256([]byte(accountID))
-	return filepath.Join(dataDir, "accounts", hex.EncodeToString(sum[:]), "sites", siteID, "projects", projectID, "shortcuts")
+func (ss *shortcutStore) filePath(sc shortcutScope, id string) (string, error) {
+	if !sc.valid(ss.dataDir) || !isValidUUID(id) {
+		return "", os.ErrNotExist
+	}
+	return filepath.Join(sc.dir(ss.dataDir), id+".json"), nil
 }
 
-func writeJSONAtomic(path string, v any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(v, "", "  ")
+func readShortcutLocked(path string) (queryShortcut, error) {
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return queryShortcut{}, err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "shortcut-*.tmp")
-	if err != nil {
-		return err
+	var sc queryShortcut
+	if err := json.Unmarshal(raw, &sc); err != nil {
+		return queryShortcut{}, err
 	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	return nil
+	return sc, nil
 }
 
-func (ss *shortcutStore) filePath(accountID, siteID, projectID, id string) (string, error) {
-	if ss.dataDir == "" || accountID == "" || !isSafePathSegment(siteID) || !isSafePathSegment(projectID) || !isValidUUID(id) {
-		return "", errors.New("invalid shortcut path")
-	}
-	return filepath.Join(shortcutDirPath(ss.dataDir, accountID, siteID, projectID), id+".json"), nil
-}
-
-func (ss *shortcutStore) list(accountID, siteID, projectID string) ([]queryShortcut, error) {
-	if ss.dataDir == "" || accountID == "" || !isSafePathSegment(siteID) || !isSafePathSegment(projectID) {
+func (ss *shortcutStore) list(sc shortcutScope) ([]queryShortcut, error) {
+	if !sc.valid(ss.dataDir) {
 		return nil, nil
 	}
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	dir := shortcutDirPath(ss.dataDir, accountID, siteID, projectID)
+	dir := sc.dir(ss.dataDir)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -124,13 +116,9 @@ func (ss *shortcutStore) list(accountID, siteID, projectID string) ([]queryShort
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			continue
-		}
-		var sc queryShortcut
-		if json.Unmarshal(raw, &sc) == nil && isValidUUID(sc.ID) {
-			out = append(out, sc)
+		item, err := readShortcutLocked(filepath.Join(dir, e.Name()))
+		if err == nil && isValidUUID(item.ID) {
+			out = append(out, item)
 		}
 	}
 	slices.SortFunc(out, func(a, b queryShortcut) int {
@@ -145,67 +133,58 @@ func (ss *shortcutStore) list(accountID, siteID, projectID string) ([]queryShort
 	return out, nil
 }
 
-func (ss *shortcutStore) get(accountID, siteID, projectID, id string) (queryShortcut, error) {
-	p, err := ss.filePath(accountID, siteID, projectID, id)
+func (ss *shortcutStore) get(sc shortcutScope, id string) (queryShortcut, error) {
+	p, err := ss.filePath(sc, id)
 	if err != nil {
 		return queryShortcut{}, err
 	}
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return queryShortcut{}, err
-	}
-	var sc queryShortcut
-	if err := json.Unmarshal(raw, &sc); err != nil {
-		return queryShortcut{}, err
-	}
-	return sc, nil
+	return readShortcutLocked(p)
 }
 
-func (ss *shortcutStore) create(accountID, siteID, projectID string, sc queryShortcut) (queryShortcut, error) {
-	if ss.dataDir == "" || accountID == "" || !isSafePathSegment(siteID) || !isSafePathSegment(projectID) {
+func (ss *shortcutStore) create(sc shortcutScope, item queryShortcut) (queryShortcut, error) {
+	if !sc.valid(ss.dataDir) {
 		return queryShortcut{}, errors.New("invalid shortcut scope")
 	}
 	id, err := newUUID()
 	if err != nil {
 		return queryShortcut{}, err
 	}
-	sc.ID = id
-	sc.CreatedAt = time.Now().UTC()
-	p, err := ss.filePath(accountID, siteID, projectID, sc.ID)
+	item.ID = id
+	item.CreatedAt = time.Now().UTC()
+	p, err := ss.filePath(sc, item.ID)
 	if err != nil {
 		return queryShortcut{}, err
 	}
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	if err := writeJSONAtomic(p, sc); err != nil {
+	if err := writeJSONAtomic(p, "shortcut-*.tmp", item); err != nil {
 		return queryShortcut{}, err
 	}
-	return sc, nil
+	return item, nil
 }
 
-func (ss *shortcutStore) update(accountID, siteID, projectID, id, name, jql string) (queryShortcut, error) {
-	p, err := ss.filePath(accountID, siteID, projectID, id)
+func (ss *shortcutStore) update(sc shortcutScope, id, name, jql string) (queryShortcut, error) {
+	p, err := ss.filePath(sc, id)
 	if err != nil {
 		return queryShortcut{}, err
 	}
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	raw, err := os.ReadFile(p)
+	item, err := readShortcutLocked(p)
 	if err != nil {
 		return queryShortcut{}, err
 	}
-	var sc queryShortcut
-	if err := json.Unmarshal(raw, &sc); err != nil {
+	if item.Type == searchModeJQL && jql == "" {
+		return queryShortcut{}, errEmptyShortcutJQL
+	}
+	item.Name = name
+	if item.Type == searchModeJQL {
+		item.JQL = jql
+	}
+	if err := writeJSONAtomic(p, "shortcut-*.tmp", item); err != nil {
 		return queryShortcut{}, err
 	}
-	sc.Name = name
-	if sc.Type == searchModeJQL {
-		sc.JQL = jql
-	}
-	if err := writeJSONAtomic(p, sc); err != nil {
-		return queryShortcut{}, err
-	}
-	return sc, nil
+	return item, nil
 }
