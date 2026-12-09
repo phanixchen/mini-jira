@@ -529,6 +529,11 @@ func populateDrawerTargetSprint(entry session, curSite *site, dv *drawerView) {
 		dv.TargetSprint = &copied
 		return
 	}
+	if len(entry.board.Sprints) == 1 {
+		copied := entry.board.Sprints[0]
+		dv.TargetSprint = &copied
+		return
+	}
 	dv.ScheduleDisabledReason = "目前有多個進行中的 Sprint，請先在看板選擇目標 Sprint。"
 }
 
@@ -1089,7 +1094,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		entry.drawer = dv
 		return renderHome(c, status, entry, "", loadCreateForm(c.Context(), p, entry, ""))
 	})
-	withDrawerWrite := func(c fiber.Ctx, actionLabel string, fn func(key string, entry session, curSite *site, curProj *project, dv *drawerView, render func(int, *drawerView, string) error) error) error {
+	withDrawerWrite := func(c fiber.Ctx, actionLabel string, fn func(key string, entry session, curSite *site, curProj *project, dv *drawerView, render func(int, *drawerView, string) error, commit func(*drawerView) error) error) error {
 		key := c.Cookies(sessionCookie)
 		entry := store.current(key)
 		if entry.token == "" {
@@ -1152,10 +1157,20 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		dv.SavedMessage = ""
 		dv.Error = ""
-		return fn(key, entry, curSite, curProj, dv, renderDrawerOrHome)
+		commitDrawer := func(updated *drawerView) error {
+			updatedRows := updateSearchRowInPlace(entry.search.Rows, updated.Issue)
+			store.update(key, func(e *session) {
+				e.drawer = updated
+				e.search.Rows = updatedRows
+			})
+			entry.drawer = updated
+			entry.search.Rows = updatedRows
+			return renderDrawerOrHome(200, updated, "")
+		}
+		return fn(key, entry, curSite, curProj, dv, renderDrawerOrHome, commitDrawer)
 	}
 	app.Post("/issues/:key/edit", func(c fiber.Ctx) error {
-		return withDrawerWrite(c, "變更", func(key string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error) error {
+		return withDrawerWrite(c, "變更", func(key string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error, commitDrawer func(*drawerView) error) error {
 			issueKey := dv.Issue.Key
 			submitted := issueInput{
 				Summary:     c.FormValue("summary"),
@@ -1268,18 +1283,11 @@ func newApp(p provider, dataDir string) *fiber.App {
 			dv.Input = issueInputFromDetail(dv.Issue)
 			dv.Dirty = false
 			dv.SavedMessage = "已儲存變更。"
-			updatedRows := updateSearchRowInPlace(entry.search.Rows, dv.Issue)
-			store.update(key, func(e *session) {
-				e.drawer = dv
-				e.search.Rows = updatedRows
-			})
-			entry.drawer = dv
-			entry.search.Rows = updatedRows
-			return renderDrawerOrHome(200, dv, "")
+			return commitDrawer(dv)
 		})
 	})
 	app.Post("/issues/:key/transition", func(c fiber.Ctx) error {
-		return withDrawerWrite(c, "轉換", func(key string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error) error {
+		return withDrawerWrite(c, "轉換", func(_ string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error, commitDrawer func(*drawerView) error) error {
 			issueKey := dv.Issue.Key
 			transitions, err := p.issueTransitions(c.Context(), entry.token, curSite.ID, issueKey)
 			if err != nil {
@@ -1319,18 +1327,11 @@ func newApp(p provider, dataDir string) *fiber.App {
 				dv.Transitions = nil
 			}
 			dv.SavedMessage = "已轉換狀態為 " + nextStatus + "。"
-			updatedRows := updateSearchRowInPlace(entry.search.Rows, dv.Issue)
-			store.update(key, func(e *session) {
-				e.drawer = dv
-				e.search.Rows = updatedRows
-			})
-			entry.drawer = dv
-			entry.search.Rows = updatedRows
-			return renderDrawerOrHome(200, dv, "")
+			return commitDrawer(dv)
 		})
 	})
 	app.Post("/issues/:key/sprint", func(c fiber.Ctx) error {
-		return withDrawerWrite(c, "排程", func(key string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error) error {
+		return withDrawerWrite(c, "排程", func(_ string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error, commitDrawer func(*drawerView) error) error {
 			populateDrawerTargetSprint(entry, curSite, dv)
 			if dv.TargetSprint == nil {
 				dv.Error = dv.ScheduleDisabledReason
@@ -1348,14 +1349,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			}
 			dv.Issue.Sprint = dv.TargetSprint.Name
 			dv.SavedMessage = "已加入 Sprint：" + dv.TargetSprint.Name + "。"
-			updatedRows := updateSearchRowInPlace(entry.search.Rows, dv.Issue)
-			store.update(key, func(e *session) {
-				e.drawer = dv
-				e.search.Rows = updatedRows
-			})
-			entry.drawer = dv
-			entry.search.Rows = updatedRows
-			return renderDrawerOrHome(200, dv, "")
+			return commitDrawer(dv)
 		})
 	})
 	app.Post("/drawer/close", func(c fiber.Ctx) error {

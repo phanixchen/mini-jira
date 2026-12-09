@@ -32,7 +32,7 @@
   <div class="drawer-sprint" style="margin: 1rem 0;">
     <h4>排入 Sprint</h4>
     {{if .TargetSprint}}
-    <form method="post" action="/issues/{{.Issue.Key}}/sprint" data-sprint-form>
+    <form method="post" action="/issues/{{.Issue.Key}}/sprint" data-drawer-form data-error-text="無法加入 Sprint，請稍後再試。">
       <input type="hidden" name="site_id" value="{{.SiteID}}">
       <input type="hidden" name="project_id" value="{{.ProjectID}}">
       <input type="hidden" name="sprint_id" value="{{.TargetSprint.ID}}">
@@ -53,7 +53,7 @@
         {{.Name}}（需補填{{if .RequiredFields}}：{{range $i, $f := .RequiredFields}}{{if $i}}、{{end}}{{$f}}{{end}}{{else}}額外欄位{{end}}，{{if $.Issue.URL}}<a href="{{$.Issue.URL}}" target="_blank" rel="noopener">前往 Jira 執行</a>{{else}}請於 Jira 執行{{end}}）
       </span>
       {{else}}
-      <form method="post" action="/issues/{{$.Issue.Key}}/transition" data-transition-form style="display: inline;">
+      <form method="post" action="/issues/{{$.Issue.Key}}/transition" data-drawer-form data-error-text="無法執行狀態轉換，請稍後再試。" style="display: inline;">
         <input type="hidden" name="site_id" value="{{$.SiteID}}">
         <input type="hidden" name="project_id" value="{{$.ProjectID}}">
         <input type="hidden" name="transition_id" value="{{.ID}}">
@@ -65,7 +65,7 @@
   </div>
   {{end}}
   {{if .CanEdit}}
-  <form method="post" action="/issues/{{.Issue.Key}}/edit" data-edit-form style="display: flex; flex-direction: column; gap: 0.6rem; margin: 1rem 0;">
+  <form method="post" action="/issues/{{.Issue.Key}}/edit" data-edit-form data-drawer-form data-error-text="無法儲存變更，請稍後再試。" style="display: flex; flex-direction: column; gap: 0.6rem; margin: 1rem 0;">
     <input type="hidden" name="site_id" value="{{.SiteID}}">
     <input type="hidden" name="project_id" value="{{.ProjectID}}">
     {{if .EditSummary}}

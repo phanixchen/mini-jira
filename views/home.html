@@ -386,7 +386,7 @@
             .then(function (r) { if (r.ok) { drawer.innerHTML = ""; dirty = false; } });
           return;
         }
-        if (e.target.matches("form[data-edit-form], form[data-transition-form], form[data-sprint-form]")) {
+        if (e.target.matches("form[data-drawer-form]")) {
           e.preventDefault();
           var body = new URLSearchParams(new FormData(e.target));
           fetch(e.target.getAttribute("action"), { method: "POST", body: body, headers: { "X-Mini-Jira-Drawer": "1" } })
@@ -412,9 +412,7 @@
               }
             })
             .catch(function () {
-              var errText = "無法儲存變更，請稍後再試。";
-              if (e.target.matches("form[data-transition-form]")) errText = "無法執行狀態轉換，請稍後再試。";
-              if (e.target.matches("form[data-sprint-form]")) errText = "無法加入 Sprint，請稍後再試。";
+              var errText = e.target.dataset.errorText || "無法完成操作，請稍後再試。";
               var inner = drawer.querySelector(".drawer-inner");
               if (!inner) {
                 drawer.innerHTML = '<div class="drawer-inner"><p class="notice notice-err" role="alert">' + errText + '</p></div>';

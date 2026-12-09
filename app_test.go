@@ -2526,22 +2526,28 @@ func TestScheduleMatchingAndNonMatchingIssuesToTargetSprint(t *testing.T) {
 		t.Fatalf("expected 2 issues added to Sprint 51, got %v", addedToSprint51)
 	}
 
+	boardSection := func(html string) string {
+		start := strings.Index(html, `aria-label="Sprint 看板"`)
+		if start < 0 {
+			t.Fatalf("missing sprint board section in:\n%s", html)
+		}
+		end := strings.Index(html[start:], `</section>`)
+		if end < 0 {
+			t.Fatalf("unterminated sprint board section in:\n%s", html)
+		}
+		return html[start : start+end]
+	}
+
 	// Returning to board keeps old cached view (only Initial Board Card inside board section)
 	postForm(t, app, "/drawer/close", nil, sess)
-	beforeReload := readBody(t, visit(t, app, "/", sess))
-	boardStart := strings.Index(beforeReload, `aria-label="Sprint 看板"`)
-	boardEnd := strings.Index(beforeReload[boardStart:], `</section>`)
-	boardHTMLBefore := beforeReload[boardStart : boardStart+boardEnd]
+	boardHTMLBefore := boardSection(readBody(t, visit(t, app, "/", sess)))
 	if !strings.Contains(boardHTMLBefore, "ALP-1") || strings.Contains(boardHTMLBefore, "ALP-10") || strings.Contains(boardHTMLBefore, "ALP-11") {
 		t.Fatalf("expected cached board view preserved before manual reload, got:\n%s", boardHTMLBefore)
 	}
 
 	// Manual reload shows ALP-10 (matches Board Filter) but NOT ALP-11 (outside Board Filter)
 	postForm(t, app, "/board/reload", nil, sess)
-	afterReload := readBody(t, visit(t, app, "/", sess))
-	boardStart = strings.Index(afterReload, `aria-label="Sprint 看板"`)
-	boardEnd = strings.Index(afterReload[boardStart:], `</section>`)
-	boardHTMLAfter := afterReload[boardStart : boardStart+boardEnd]
+	boardHTMLAfter := boardSection(readBody(t, visit(t, app, "/", sess)))
 	if !strings.Contains(boardHTMLAfter, "ALP-1") || !strings.Contains(boardHTMLAfter, "ALP-10") || strings.Contains(boardHTMLAfter, "ALP-11") {
 		t.Fatalf("expected only board-filter-matching ALP-10 visible after reload, got:\n%s", boardHTMLAfter)
 	}
