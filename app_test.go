@@ -8,6 +8,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -1429,5 +1430,220 @@ func TestSearchFilterPaginationPreservesJQLAndErrorClearsStaleResults(t *testing
 	body := readBody(t, resp)
 	if resp.StatusCode != 400 || strings.Contains(body, "ALP-1") || strings.Contains(body, "載入更多") {
 		t.Fatalf("failed filter search should clear stale rows and pagination, got %d:\n%s", resp.StatusCode, body)
+	}
+}
+
+func TestShortcutsPersistRenameEditAndExecuteLiveFilter(t *testing.T) {
+	liveFilterJQL := `status = "To Do"`
+	var seenJQLs []string
+	var seenTokens []string
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case "/ex/jira/site-a/rest/api/3/filter/my":
+			fmt.Fprint(w, `[{"id":"77","name":"Backlog Filter","jql":"status = \"To Do\""}]`)
+		case "/ex/jira/site-a/rest/api/3/filter/77":
+			fmt.Fprintf(w, `{"id":"77","name":"Backlog Filter","jql":%q}`, liveFilterJQL)
+		case "/ex/jira/site-a/rest/api/3/search/jql":
+			var req struct {
+				JQL           string `json:"jql"`
+				NextPageToken string `json:"nextPageToken"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			seenJQLs = append(seenJQLs, req.JQL)
+			seenTokens = append(seenTokens, req.NextPageToken)
+			if strings.Contains(req.JQL, `status = "In Review"`) {
+				fmt.Fprint(w, `{"isLast":true,"issues":[{"key":"ALP-99","fields":{"summary":"Updated filter hit","status":{"name":"In Review"},"project":{"id":"100"}}}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"isLast":false,"nextPageToken":"p2","issues":[{"key":"ALP-1","fields":{"summary":"First hit","status":{"name":"To Do"},"project":{"id":"100"}}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	dataDir := t.TempDir()
+	app := newScopeTestApp(upstream, dataDir)
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// Create 2 JQL shortcuts and 1 Filter shortcut
+	if resp := postForm(t, app, "/shortcuts", url.Values{"name": {"未指派"}, "type": {"jql"}, "jql": {"assignee is EMPTY"}}, sess); resp.StatusCode/100 != 3 {
+		t.Fatalf("create jql shortcut 1: status %d", resp.StatusCode)
+	}
+	if resp := postForm(t, app, "/shortcuts", url.Values{"name": {"高優先"}, "type": {"jql"}, "jql": {"priority = High"}}, sess); resp.StatusCode/100 != 3 {
+		t.Fatalf("create jql shortcut 2: status %d", resp.StatusCode)
+	}
+	if resp := postForm(t, app, "/shortcuts", url.Values{"name": {"常用 Filter"}, "type": {"filter"}, "filter_id": {"77"}}, sess); resp.StatusCode/100 != 3 {
+		t.Fatalf("create filter shortcut: status %d", resp.StatusCode)
+	}
+
+	// Verify 3 UUID JSON files exist under hashed accountId / cloudId / projectId
+	scDir := shortcutDirPath(dataDir, "acct-1", "site-a", "100")
+	entries, err := os.ReadDir(scDir)
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("expected 3 shortcut json files in %s, got %d err=%v", scDir, len(entries), err)
+	}
+
+	// Find UUIDs for the two JQL shortcuts and Filter shortcut from home page
+	home := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(home, "未指派") || !strings.Contains(home, "高優先") || !strings.Contains(home, "常用 Filter") {
+		t.Fatalf("expected all 3 shortcuts rendered on home, got:\n%s", home)
+	}
+
+	// Load shortcuts to get their IDs via the store path
+	store := &shortcutStore{dataDir: dataDir}
+	list, err := store.list("acct-1", "site-a", "100")
+	if err != nil || len(list) != 3 {
+		t.Fatalf("list shortcuts: len=%d err=%v", len(list), err)
+	}
+	var jql1ID, jql2ID, filterID string
+	for _, sc := range list {
+		switch sc.Name {
+		case "未指派":
+			jql1ID = sc.ID
+		case "高優先":
+			jql2ID = sc.ID
+		case "常用 Filter":
+			filterID = sc.ID
+		}
+	}
+
+	// Rename + edit JQL shortcut 1 -> preserves UUID (still 3 files), does not touch shortcut 2
+	if resp := postForm(t, app, "/shortcuts/"+jql1ID+"/update", url.Values{"name": {"待認領"}, "jql": {"assignee is EMPTY AND status = Open"}}, sess); resp.StatusCode/100 != 3 {
+		t.Fatalf("update shortcut: status %d", resp.StatusCode)
+	}
+	entries, err = os.ReadDir(scDir)
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("rename should keep same UUID without creating a duplicate file, got %d files", len(entries))
+	}
+
+	// Restart app with same dataDir -> renamed shortcut and Filter shortcut still work
+	restarted := newScopeTestApp(upstream, dataDir)
+	sess2 := signIn(t, restarted, "granted")
+	restartedHome := readBody(t, visit(t, restarted, "/", sess2))
+	if !strings.Contains(restartedHome, "待認領") || strings.Contains(restartedHome, ">未指派<") {
+		t.Fatalf("expected renamed shortcut persisted after restart, got:\n%s", restartedHome)
+	}
+
+	// Run edited JQL shortcut 1 and untouched JQL shortcut 2
+	postForm(t, restarted, "/shortcuts/"+jql1ID+"/run", nil, sess2)
+	postForm(t, restarted, "/shortcuts/"+jql2ID+"/run", nil, sess2)
+	if len(seenJQLs) != 2 || !strings.Contains(seenJQLs[0], "assignee is EMPTY AND status = Open") || !strings.Contains(seenJQLs[1], "priority = High") {
+		t.Fatalf("editing shortcut 1 must only affect shortcut 1, got JQLs: %q", seenJQLs)
+	}
+
+	// Change Jira Filter definition -> running Filter shortcut fetches live definition from batch 1
+	liveFilterJQL = `status = "In Review"`
+	postForm(t, restarted, "/shortcuts/"+filterID+"/run", nil, sess2)
+	body := readBody(t, visit(t, restarted, "/", sess2))
+	if !strings.Contains(body, "ALP-99") || !strings.Contains(body, "Updated filter hit") || seenTokens[2] != "" {
+		t.Fatalf("expected live updated filter result from batch 1, tokens=%q body:\n%s", seenTokens, body)
+	}
+}
+
+func TestShortcutsIsolateSameNameAcrossAccountSiteAndProject(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			var form map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&form)
+			if form["code"] == "acct-2" {
+				fmt.Fprint(w, `{"access_token":"tok-2","expires_in":3600}`)
+				return
+			}
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			if r.Header.Get("Authorization") == "Bearer tok-2" {
+				fmt.Fprint(w, `{"account_id":"acct-2"}`)
+				return
+			}
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Site A","url":"https://a.atlassian.net","scopes":["read:jira-work","write:jira-work"]},{"id":"site-b","name":"Site B","url":"https://b.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"pa1","key":"PA1","name":"Project A1"},{"id":"pa2","key":"PA2","name":"Project A2"}]}`)
+		case "/ex/jira/site-b/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"pb1","key":"PB1","name":"Project B1"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			if r.URL.Query().Get("projectKeyOrId") == "pa1" {
+				fmt.Fprint(w, `{"values":[{"id":101,"name":"Board A1","type":"scrum"}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"values":[{"id":102,"name":"Board A2","type":"scrum"}]}`)
+		case "/ex/jira/site-b/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":201,"name":"Board B1","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/101/sprint",
+			"/ex/jira/site-a/rest/agile/1.0/board/102/sprint",
+			"/ex/jira/site-b/rest/agile/1.0/board/201/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	dataDir := t.TempDir()
+	app := newScopeTestApp(upstream, dataDir)
+	sess1 := signIn(t, app, "acct-1")
+
+	// Reject shortcut creation before selecting a board
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess1)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"pa1"}}, sess1)
+	if resp := postForm(t, app, "/shortcuts", url.Values{"name": {"每日待辦"}, "type": {"jql"}, "jql": {"status = Open"}}, sess1); resp.StatusCode != 400 {
+		t.Fatalf("expected 400 creating shortcut without board, got %d", resp.StatusCode)
+	}
+
+	// acct-1 / site-a / pa1 saves "每日待辦"
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"101"}}, sess1)
+	postForm(t, app, "/shortcuts", url.Values{"name": {"每日待辦"}, "type": {"jql"}, "jql": {"labels = a1"}}, sess1)
+
+	// acct-1 / site-a / pa2 saves same-name "每日待辦" with different JQL
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"pa2"}}, sess1)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"102"}}, sess1)
+	postForm(t, app, "/shortcuts", url.Values{"name": {"每日待辦"}, "type": {"jql"}, "jql": {"labels = a2"}}, sess1)
+
+	// acct-1 / site-b / pb1 saves same-name "每日待辦" with different JQL
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-b"}}, sess1)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"pb1"}}, sess1)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"201"}}, sess1)
+	postForm(t, app, "/shortcuts", url.Values{"name": {"每日待辦"}, "type": {"jql"}, "jql": {"labels = b1"}}, sess1)
+
+	// Switch back to site-a / pa1 -> only sees pa1's shortcut
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess1)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"pa1"}}, sess1)
+	body := readBody(t, visit(t, app, "/", sess1))
+	if !strings.Contains(body, "labels = a1") || strings.Contains(body, "labels = a2") || strings.Contains(body, "labels = b1") {
+		t.Fatalf("expected only pa1 shortcut when switching back, got:\n%s", body)
+	}
+
+	// acct-2 on same site-a / pa1 does not see acct-1's shortcut
+	sess2 := signIn(t, app, "acct-2")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess2)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"pa1"}}, sess2)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"101"}}, sess2)
+	body2 := readBody(t, visit(t, app, "/", sess2))
+	if strings.Contains(body2, "labels = a1") || !strings.Contains(body2, "目前沒有已保存的捷徑") {
+		t.Fatalf("acct-2 must not see acct-1 shortcuts, got:\n%s", body2)
+	}
+
+	// Invalid shortcut ID returns 404
+	if resp := postForm(t, app, "/shortcuts/not-a-uuid/run", nil, sess1); resp.StatusCode != 404 {
+		t.Fatalf("expected 404 for invalid shortcut id, got %d", resp.StatusCode)
 	}
 }

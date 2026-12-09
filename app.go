@@ -297,6 +297,7 @@ type searchView struct {
 	FiltersLoaded bool
 	FiltersError  string
 	Filters       []savedFilter
+	Shortcuts     []queryShortcut
 	Mode          string
 	JQL           string
 	ResolvedJQL   string
@@ -607,6 +608,14 @@ func newApp(p provider, dataDir string) *fiber.App {
 	})
 	store := sessions{entries: make(map[string]session)}
 	prefs := &prefStore{dataDir: dataDir}
+	shortcuts := &shortcutStore{dataDir: dataDir}
+	attachShortcuts := func(entry *session) {
+		if curSite, curProj, _, ok := entry.activeBoardScope(); ok {
+			if list, err := shortcuts.list(entry.accountID, curSite.ID, curProj.ID); err == nil {
+				entry.search.Shortcuts = list
+			}
+		}
+	}
 	app.Use(func(c fiber.Ctx) error {
 		c.Set("Cache-Control", "no-store")
 		c.Set("Referrer-Policy", "no-referrer")
@@ -633,8 +642,81 @@ func newApp(p provider, dataDir string) *fiber.App {
 				})
 			}
 		}
+		attachShortcuts(&entry)
 		form := loadCreateForm(c.Context(), p, entry, c.Query("issue_type"))
 		return c.Render("home", homeData(entry, "", form))
+	})
+	app.Post("/shortcuts", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			return c.Redirect().To("/")
+		}
+		curSite, curProj, _, ok := entry.activeBoardScope()
+		if !ok {
+			return c.Status(400).Render("home", homeData(entry, "請先選擇 Board 後再建立捷徑。", nil))
+		}
+		name := strings.TrimSpace(c.FormValue("name"))
+		kind := c.FormValue("type")
+		if name == "" {
+			attachShortcuts(&entry)
+			return c.Status(400).Render("home", homeData(entry, "請輸入捷徑名稱。", loadCreateForm(c.Context(), p, entry, "")))
+		}
+		sc := queryShortcut{Name: name, Type: kind}
+		switch kind {
+		case searchModeFilter:
+			sc.FilterID = strings.TrimSpace(c.FormValue("filter_id"))
+			if sc.FilterID == "" {
+				attachShortcuts(&entry)
+				return c.Status(400).Render("home", homeData(entry, "請選擇要保存的 Filter。", loadCreateForm(c.Context(), p, entry, "")))
+			}
+		case searchModeJQL:
+			sc.JQL = strings.TrimSpace(c.FormValue("jql"))
+			if sc.JQL == "" {
+				attachShortcuts(&entry)
+				return c.Status(400).Render("home", homeData(entry, "請輸入要保存的 JQL。", loadCreateForm(c.Context(), p, entry, "")))
+			}
+		default:
+			attachShortcuts(&entry)
+			return c.Status(400).Render("home", homeData(entry, "無效的捷徑類型。", loadCreateForm(c.Context(), p, entry, "")))
+		}
+		if _, err := shortcuts.create(entry.accountID, curSite.ID, curProj.ID, sc); err != nil {
+			attachShortcuts(&entry)
+			return c.Status(500).Render("home", homeData(entry, "無法保存捷徑。", loadCreateForm(c.Context(), p, entry, "")))
+		}
+		return c.Redirect().To("/")
+	})
+	app.Post("/shortcuts/:id/update", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			return c.Redirect().To("/")
+		}
+		curSite, curProj, _, ok := entry.activeBoardScope()
+		if !ok {
+			return c.Status(400).Render("home", homeData(entry, "請先選擇 Board 後再修改捷徑。", nil))
+		}
+		id := c.Params("id")
+		name := strings.TrimSpace(c.FormValue("name"))
+		jql := strings.TrimSpace(c.FormValue("jql"))
+		if name == "" {
+			attachShortcuts(&entry)
+			return c.Status(400).Render("home", homeData(entry, "請輸入捷徑名稱。", loadCreateForm(c.Context(), p, entry, "")))
+		}
+		existing, err := shortcuts.get(entry.accountID, curSite.ID, curProj.ID, id)
+		if err != nil {
+			attachShortcuts(&entry)
+			return c.Status(404).Render("home", homeData(entry, "找不到指定的捷徑。", loadCreateForm(c.Context(), p, entry, "")))
+		}
+		if existing.Type == searchModeJQL && jql == "" {
+			attachShortcuts(&entry)
+			return c.Status(400).Render("home", homeData(entry, "自訂 JQL 不可為空。", loadCreateForm(c.Context(), p, entry, "")))
+		}
+		if _, err := shortcuts.update(entry.accountID, curSite.ID, curProj.ID, id, name, jql); err != nil {
+			attachShortcuts(&entry)
+			return c.Status(500).Render("home", homeData(entry, "無法更新捷徑。", loadCreateForm(c.Context(), p, entry, "")))
+		}
+		return c.Redirect().To("/")
 	})
 	handleSearch := func(c fiber.Ctx, build func(searchView) (searchInput, bool)) error {
 		key := c.Cookies(sessionCookie)
@@ -656,11 +738,35 @@ func newApp(p provider, dataDir string) *fiber.App {
 		})
 		if err != nil {
 			entry.search = sv
+			attachShortcuts(&entry)
 			form := loadCreateForm(c.Context(), p, entry, "")
 			return c.Status(status).Render("home", homeData(entry, "", form))
 		}
 		return c.Redirect().To("/")
 	}
+	app.Post("/shortcuts/:id/run", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			return c.Redirect().To("/")
+		}
+		curSite, curProj, _, ok := entry.activeBoardScope()
+		if !ok {
+			return c.Status(400).Render("home", homeData(entry, "請先選擇 Board 後再執行捷徑。", nil))
+		}
+		sc, err := shortcuts.get(entry.accountID, curSite.ID, curProj.ID, c.Params("id"))
+		if err != nil {
+			attachShortcuts(&entry)
+			return c.Status(404).Render("home", homeData(entry, "找不到指定的捷徑。", loadCreateForm(c.Context(), p, entry, "")))
+		}
+		return handleSearch(c, func(searchView) (searchInput, bool) {
+			return searchInput{
+				mode:     sc.Type,
+				jql:      sc.JQL,
+				filterID: sc.FilterID,
+			}, true
+		})
+	})
 	app.Post("/search", func(c fiber.Ctx) error {
 		return handleSearch(c, func(searchView) (searchInput, bool) {
 			return searchInput{

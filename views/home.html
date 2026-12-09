@@ -147,6 +147,58 @@
         </form>
         {{end}}
       </div>
+      <div class="shortcuts-section" style="margin-bottom: 1rem;">
+        <h3>專案捷徑</h3>
+        {{if .Search.Shortcuts}}
+        <ul style="list-style: none; padding: 0; display: flex; flex-direction: column; gap: 0.5rem;">
+          {{range .Search.Shortcuts}}
+          <li style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center;">
+            <form method="post" action="/shortcuts/{{.ID}}/run" style="display: inline;">
+              <button type="submit">{{.Name}}</button>
+            </form>
+            <form method="post" action="/shortcuts/{{.ID}}/update" style="display: inline-flex; gap: 0.25rem; align-items: center;">
+              <input type="text" name="name" value="{{.Name}}" aria-label="捷徑名稱">
+              {{if eq .Type "jql"}}
+              <input type="text" name="jql" value="{{.JQL}}" size="30" aria-label="自訂 JQL">
+              {{end}}
+              <button type="submit">更新捷徑</button>
+            </form>
+          </li>
+          {{end}}
+        </ul>
+        {{else}}
+        <p>目前沒有已保存的捷徑。</p>
+        {{end}}
+        <div class="search-forms" style="margin-top: 0.5rem;">
+          <form method="post" action="/shortcuts">
+            <input type="hidden" name="type" value="jql">
+            <label>新 JQL 捷徑名稱
+              <input type="text" name="name" placeholder="例如：未指派">
+            </label>
+            <label>JQL
+              <input type="text" name="jql" value="{{.Search.JQL}}" size="30">
+            </label>
+            <button type="submit">存成 JQL 捷徑</button>
+          </form>
+          {{if .Search.Filters}}
+          <form method="post" action="/shortcuts">
+            <input type="hidden" name="type" value="filter">
+            <label>新 Filter 捷徑名稱
+              <input type="text" name="name" placeholder="例如：待辦清單">
+            </label>
+            <label>Filter
+              <select name="filter_id">
+                <option value="">選擇已存 Filter</option>
+                {{range .Search.Filters}}
+                <option value="{{.ID}}"{{if eq $.Search.FilterID .ID}} selected{{end}}>{{.Name}}</option>
+                {{end}}
+              </select>
+            </label>
+            <button type="submit">存成 Filter 捷徑</button>
+          </form>
+          {{end}}
+        </div>
+      </div>
       <div class="search-forms">
         <form method="post" action="/search">
           <input type="hidden" name="mode" value="jql">
