@@ -9,7 +9,7 @@
     <div class="drawer-header">
       <div class="drawer-key">
         {{if .Issue}}
-        {{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Issue.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}{{.Issue.Key}}{{end}}
+        {{if .Issue.URL}}<span class="key-link-group"><a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Issue.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a><button type="button" class="copy-jira-link" data-copy-url="{{.Issue.URL}}" title="複製 Jira 連結" aria-label="複製 {{.Issue.Key}} 的 Jira 連結"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></span>{{else}}{{.Issue.Key}}{{end}}
         {{else}}
         票券詳情
         {{end}}
@@ -169,6 +169,116 @@
       {{end}}
     </div>
     {{end}}
+    <div class="drawer-section drawer-labels">
+      <h4>Labels</h4>
+      {{if .Issue.Labels}}
+      <ul class="drawer-label-list">
+        {{range .Issue.Labels}}
+        <li class="drawer-label-item">
+          <span>{{.}}</span>
+          {{if $.EditLabels}}
+          <button type="button" class="shortcut-edit-link" data-edit-label="{{.}}">編輯</button>
+          <form method="post" action="/issues/{{$.Issue.Key}}/labels/delete" data-drawer-form data-error-text="無法刪除 Label，請稍後再試。" style="display: inline;">
+            <input type="hidden" name="site_id" value="{{$.SiteID}}">
+            <input type="hidden" name="project_id" value="{{$.ProjectID}}">
+            <input type="hidden" name="label" value="{{.}}">
+            <button type="submit" class="shortcut-edit-link" aria-label="刪除 Label {{.}}">×</button>
+          </form>
+          {{end}}
+        </li>
+        {{end}}
+      </ul>
+      {{if .EditLabels}}
+      {{range .Issue.Labels}}
+      <div class="drawer-label-edit-wrap" data-label-edit-panel="{{.}}" hidden>
+        <form class="drawer-link-form" method="post" action="/issues/{{$.Issue.Key}}/labels/edit" data-drawer-form data-error-text="無法更新 Label，請稍後再試。">
+          <input type="hidden" name="site_id" value="{{$.SiteID}}">
+          <input type="hidden" name="project_id" value="{{$.ProjectID}}">
+          <input type="hidden" name="old_label" value="{{.}}">
+          <input type="text" name="new_label" value="{{.}}" list="drawer-label-suggestions" data-label-search autocomplete="off" aria-label="新 Label 名稱" required>
+          <button type="submit" class="btn-primary">更新</button>
+          <button type="button" class="btn-quiet" data-cancel-label-edit>取消</button>
+        </form>
+      </div>
+      {{end}}
+      {{end}}
+      {{else}}
+      <p class="modal-hint" style="margin-bottom: 0.65rem;">目前沒有 Label。</p>
+      {{end}}
+      {{if .EditLabels}}
+      <form class="drawer-link-form" method="post" action="/issues/{{.Issue.Key}}/labels" data-drawer-form data-error-text="無法新增 Label，請稍後再試。">
+        <input type="hidden" name="site_id" value="{{.SiteID}}">
+        <input type="hidden" name="project_id" value="{{.ProjectID}}">
+        <input type="text" name="label" list="drawer-label-suggestions" data-label-search placeholder="輸入搜尋或新增 Label" autocomplete="off" aria-label="新增 Label" required>
+        <button type="submit">新增 Label</button>
+      </form>
+      <datalist id="drawer-label-suggestions"></datalist>
+      {{end}}
+    </div>
+    <div class="drawer-section drawer-links">
+      <h4>關聯票券</h4>
+      {{if .Issue.Links}}
+      <ul class="drawer-link-list">
+        {{range .Issue.Links}}
+        <li class="drawer-link-item" data-link-id="{{.ID}}">
+          <div class="drawer-link-row">
+            <div class="drawer-link-main">
+              <span class="drawer-link-rel">{{.Relation}}</span>
+              <span class="key-link-group">
+                <a href="/issues/{{.TargetKey}}" class="drawer-link-key open-drawer" data-issue-key="{{.TargetKey}}">{{.TargetKey}}</a>
+                {{if .TargetURL}}<a href="{{.TargetURL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁" aria-label="在 Jira 原頁開啟 {{.TargetKey}}"><svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a><button type="button" class="copy-jira-link" data-copy-url="{{.TargetURL}}" title="複製 Jira 連結" aria-label="複製 {{.TargetKey}} 的 Jira 連結"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button>{{end}}
+              </span>
+              {{if .TargetSummary}}<span class="drawer-link-summary">{{.TargetSummary}}</span>{{end}}
+              {{if .TargetStatus}}<span class="drawer-link-status">（{{.TargetStatus}}）</span>{{end}}
+            </div>
+            {{if $.CanManageLinks}}
+            <div class="drawer-link-actions">
+              <button type="button" class="shortcut-edit-link" data-edit-link="{{.ID}}">編輯</button>
+              <form method="post" action="/issues/{{$.Issue.Key}}/links/{{.ID}}/delete" data-drawer-form data-error-text="無法刪除關聯票券，請稍後再試。">
+                <input type="hidden" name="site_id" value="{{$.SiteID}}">
+                <input type="hidden" name="project_id" value="{{$.ProjectID}}">
+                <button type="submit" class="shortcut-edit-link">刪除</button>
+              </form>
+            </div>
+            {{end}}
+          </div>
+          {{if $.CanManageLinks}}
+          <div class="drawer-link-edit-wrap" data-link-edit-panel="{{.ID}}" hidden>
+            <form class="drawer-link-form" method="post" action="/issues/{{$.Issue.Key}}/links/{{.ID}}/edit" data-drawer-form data-error-text="無法更新關聯票券，請稍後再試。">
+              <input type="hidden" name="site_id" value="{{$.SiteID}}">
+              <input type="hidden" name="project_id" value="{{$.ProjectID}}">
+              {{$curRel := .OptionValue}}
+              <select name="relation" aria-label="關聯類型">
+                {{range $.LinkOptions}}
+                <option value="{{.Value}}"{{if eq .Value $curRel}} selected{{end}}>{{.Label}}</option>
+                {{end}}
+              </select>
+              <input type="text" name="target_key" value="{{.TargetKey}}" aria-label="目標票號" required>
+              <button type="submit" class="btn-primary">更新</button>
+              <button type="button" class="btn-quiet" data-cancel-link-edit>取消</button>
+            </form>
+          </div>
+          {{end}}
+        </li>
+        {{end}}
+      </ul>
+      {{else}}
+      <p class="modal-hint" style="margin-bottom: 0.65rem;">目前沒有關聯票券。</p>
+      {{end}}
+      {{if .CanManageLinks}}
+      <form class="drawer-link-form" method="post" action="/issues/{{.Issue.Key}}/links" data-drawer-form data-error-text="無法新增關聯票券，請稍後再試。">
+        <input type="hidden" name="site_id" value="{{.SiteID}}">
+        <input type="hidden" name="project_id" value="{{.ProjectID}}">
+        <select name="relation" aria-label="關聯類型">
+          {{range .LinkOptions}}
+          <option value="{{.Value}}">{{.Label}}</option>
+          {{end}}
+        </select>
+        <input type="text" name="target_key" placeholder="輸入票號（例如 PROJ-123）" aria-label="目標票號" required>
+        <button type="submit">新增關聯</button>
+      </form>
+      {{end}}
+    </div>
     {{if and .Issue.URL (not .CanEdit)}}
     <p class="drawer-footer-link"><a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">在 Jira 原頁開啟 {{.Issue.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a></p>
     {{end}}

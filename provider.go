@@ -117,6 +117,30 @@ func formatEpicLabel(key, summary string) string {
 	return key
 }
 
+type issueLink struct {
+	ID            string
+	TypeName      string
+	Direction     string // "outward" or "inward"
+	Relation      string
+	OptionValue   string // "outward|Blocks" or "inward|Blocks"
+	TargetKey     string
+	TargetSummary string
+	TargetStatus  string
+	TargetURL     string
+}
+
+type issueLinkType struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Inward  string `json:"inward"`
+	Outward string `json:"outward"`
+}
+
+type linkDirectionOption struct {
+	Value string // "outward|Blocks" or "inward|Blocks"
+	Label string // "blocks" or "is blocked by"
+}
+
 type issueDetail struct {
 	Key           string
 	Summary       string
@@ -132,6 +156,8 @@ type issueDetail struct {
 	Sprint        string
 	Description   string
 	HasRichFormat bool
+	Labels        []string
+	Links         []issueLink
 	URL           string
 }
 
@@ -580,6 +606,118 @@ func (p provider) putJiraJSON(ctx context.Context, token, siteID, path string, b
 
 func (p provider) postJiraJSON(ctx context.Context, token, siteID, path string, body, out any) error {
 	return p.doJiraJSON(ctx, http.MethodPost, token, siteID, path, body, out)
+}
+
+func (p provider) deleteJira(ctx context.Context, token, siteID, path string) error {
+	u := fmt.Sprintf("%s/%s%s", strings.TrimRight(p.jiraBaseURL, "/"), url.PathEscape(siteID), path)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return parseJiraError(resp)
+	}
+	return nil
+}
+
+func (p provider) issueLinkTypes(ctx context.Context, token, siteID string) ([]linkDirectionOption, error) {
+	var res struct {
+		IssueLinkTypes []issueLinkType `json:"issueLinkTypes"`
+	}
+	if err := p.getJiraJSON(ctx, token, siteID, "/rest/api/3/issueLinkType", &res); err != nil {
+		return nil, err
+	}
+	var opts []linkDirectionOption
+	for _, lt := range res.IssueLinkTypes {
+		if lt.Name == "" {
+			continue
+		}
+		if lt.Outward != "" {
+			opts = append(opts, linkDirectionOption{
+				Value: "outward|" + lt.Name,
+				Label: lt.Outward,
+			})
+		}
+		if lt.Inward != "" && !strings.EqualFold(lt.Inward, lt.Outward) {
+			opts = append(opts, linkDirectionOption{
+				Value: "inward|" + lt.Name,
+				Label: lt.Inward,
+			})
+		}
+	}
+	return opts, nil
+}
+
+func (p provider) createIssueLink(ctx context.Context, token, siteID, currentKey, targetKey, direction, typeName string) error {
+	body := map[string]any{
+		"type": map[string]string{"name": typeName},
+	}
+	if direction == "inward" {
+		body["inwardIssue"] = map[string]string{"key": currentKey}
+		body["outwardIssue"] = map[string]string{"key": targetKey}
+	} else {
+		body["outwardIssue"] = map[string]string{"key": currentKey}
+		body["inwardIssue"] = map[string]string{"key": targetKey}
+	}
+	return p.postJiraJSON(ctx, token, siteID, "/rest/api/3/issueLink", body, nil)
+}
+
+func (p provider) deleteIssueLink(ctx context.Context, token, siteID, linkID string) error {
+	path := fmt.Sprintf("/rest/api/3/issueLink/%s", url.PathEscape(linkID))
+	return p.deleteJira(ctx, token, siteID, path)
+}
+
+func (p provider) suggestLabels(ctx context.Context, token, siteID, query string) ([]string, error) {
+	q := strings.TrimSpace(query)
+	params := url.Values{
+		"fieldName":  {"labels"},
+		"fieldValue": {q},
+	}
+	var sug struct {
+		Results []struct {
+			Value string `json:"value"`
+		} `json:"results"`
+	}
+	if err := p.getJiraJSON(ctx, token, siteID, "/rest/api/3/jql/autocompletedata/suggestions?"+params.Encode(), &sug); err == nil && len(sug.Results) > 0 {
+		out := make([]string, 0, len(sug.Results))
+		for _, item := range sug.Results {
+			v := strings.TrimSpace(item.Value)
+			if v != "" && !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
+	}
+	var all struct {
+		Values []string `json:"values"`
+	}
+	if err := p.getJiraJSON(ctx, token, siteID, "/rest/api/3/label?maxResults=200", &all); err != nil {
+		return nil, err
+	}
+	ql := strings.ToLower(q)
+	var out []string
+	for _, lbl := range all.Values {
+		lbl = strings.TrimSpace(lbl)
+		if lbl == "" {
+			continue
+		}
+		if ql == "" || strings.Contains(strings.ToLower(lbl), ql) {
+			out = append(out, lbl)
+			if len(out) >= 30 {
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 func (p provider) editFields(ctx context.Context, token, siteID, issueKey string) (map[string]editFieldMeta, error) {
@@ -1144,6 +1282,81 @@ func extractSearchRow(fields map[string]any, key, siteURL, sprintField, epicLink
 	}
 }
 
+func extractLabels(raw any) []string {
+	items, ok := raw.([]any)
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if s, ok := item.(string); ok {
+			s = strings.TrimSpace(s)
+			if s != "" && !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func extractIssueLinks(raw any, siteURL string) []issueLink {
+	items, ok := raw.([]any)
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	var out []issueLink
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := m["id"].(string)
+		typeName := nestedString(m, "type", "name")
+		var dir, rel string
+		var target map[string]any
+		if ow, ok := m["outwardIssue"].(map[string]any); ok {
+			dir = "outward"
+			rel = nestedString(m, "type", "outward")
+			target = ow
+		} else if iw, ok := m["inwardIssue"].(map[string]any); ok {
+			dir = "inward"
+			rel = nestedString(m, "type", "inward")
+			target = iw
+		}
+		if target == nil {
+			continue
+		}
+		targetKey, _ := target["key"].(string)
+		if targetKey == "" {
+			continue
+		}
+		if rel == "" {
+			rel = typeName
+		}
+		var targetSummary, targetStatus string
+		if tf, ok := target["fields"].(map[string]any); ok {
+			targetSummary, _ = tf["summary"].(string)
+			targetStatus = nestedString(tf, "status", "name")
+		}
+		optVal := dir + "|" + typeName
+		if dir == "inward" && strings.EqualFold(nestedString(m, "type", "inward"), nestedString(m, "type", "outward")) {
+			optVal = "outward|" + typeName
+		}
+		out = append(out, issueLink{
+			ID:            id,
+			TypeName:      typeName,
+			Direction:     dir,
+			Relation:      rel,
+			OptionValue:   optVal,
+			TargetKey:     targetKey,
+			TargetSummary: targetSummary,
+			TargetStatus:  targetStatus,
+			TargetURL:     jiraURL(siteURL, "/browse/"+url.PathEscape(targetKey)),
+		})
+	}
+	return out
+}
+
 func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQuery) (issueDetail, error) {
 	var res struct {
 		Key    string         `json:"key"`
@@ -1190,6 +1403,8 @@ func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQu
 		Sprint:        base.Sprint,
 		Description:   desc,
 		HasRichFormat: rich,
+		Labels:        extractLabels(res.Fields["labels"]),
+		Links:         extractIssueLinks(res.Fields["issuelinks"], q.siteURL),
 		URL:           base.URL,
 	}, nil
 }

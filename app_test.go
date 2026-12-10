@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -3541,5 +3542,293 @@ func TestEpicDisplayOnBoardSearchAndEditableInDrawer(t *testing.T) {
 	updatedBoardBody := readBody(t, visit(t, app, "/", sess))
 	if !strings.Contains(updatedBoardBody, "ALP-20 Payments V2") {
 		t.Fatalf("expected cached Sprint board card to reflect edited Epic in place, got:\n%s", updatedBoardBody)
+	}
+}
+
+func TestIssueDrawerLinkedIssuesViewAddEditDelete(t *testing.T) {
+	type mockLink struct {
+		id, typeName, dir, targetKey, targetSummary string
+	}
+	links := []mockLink{
+		{id: "L1", typeName: "Blocks", dir: "outward", targetKey: "ALP-2", targetSummary: "Initial target"},
+	}
+	nextID := 2
+	var createdPayloads []map[string]any
+	var deletedIDs []string
+
+	renderLinksJSON := func() string {
+		var parts []string
+		for _, l := range links {
+			inward, outward := "is blocked by", "blocks"
+			if l.typeName == "Relates" {
+				inward, outward = "relates to", "relates to"
+			}
+			fieldName := "outwardIssue"
+			if l.dir == "inward" {
+				fieldName = "inwardIssue"
+			}
+			parts = append(parts, fmt.Sprintf(
+				`{"id":%q,"type":{"name":%q,"inward":%q,"outward":%q},%q:{"key":%q,"fields":{"summary":%q,"status":{"name":"In Progress"}}}}`,
+				l.id, l.typeName, inward, outward, fieldName, l.targetKey, l.targetSummary,
+			))
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case r.URL.Path == "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case r.URL.Path == "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" && r.Method == http.MethodGet:
+			fmt.Fprintf(w, `{"key":"ALP-1","fields":{"summary":"Primary issue","status":{"name":"To Do"},"project":{"id":"100"},"issuelinks":%s}}`, renderLinksJSON())
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/editmeta":
+			fmt.Fprint(w, `{"fields":{"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}}}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/transitions":
+			fmt.Fprint(w, `{"transitions":[]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issueLinkType":
+			fmt.Fprint(w, `{"issueLinkTypes":[{"id":"1","name":"Blocks","inward":"is blocked by","outward":"blocks"},{"id":"2","name":"Relates","inward":"relates to","outward":"relates to"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issueLink" && r.Method == http.MethodPost:
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			createdPayloads = append(createdPayloads, payload)
+			typeMap, _ := payload["type"].(map[string]any)
+			inMap, _ := payload["inwardIssue"].(map[string]any)
+			outMap, _ := payload["outwardIssue"].(map[string]any)
+			tName, _ := typeMap["name"].(string)
+			inKey, _ := inMap["key"].(string)
+			outKey, _ := outMap["key"].(string)
+			dir, target := "outward", inKey
+			if inKey == "ALP-1" {
+				dir, target = "inward", outKey
+			}
+			links = append(links, mockLink{
+				id:            fmt.Sprintf("L%d", nextID),
+				typeName:      tName,
+				dir:           dir,
+				targetKey:     target,
+				targetSummary: "Linked " + target,
+			})
+			nextID++
+			w.WriteHeader(201)
+		case strings.HasPrefix(r.URL.Path, "/ex/jira/site-a/rest/api/3/issueLink/") && r.Method == http.MethodDelete:
+			id := strings.TrimPrefix(r.URL.Path, "/ex/jira/site-a/rest/api/3/issueLink/")
+			deletedIDs = append(deletedIDs, id)
+			links = slices.DeleteFunc(links, func(l mockLink) bool { return l.id == id })
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// 1. Open drawer -> shows existing linked issue ALP-2 and link options
+	req := httptest.NewRequest(http.MethodGet, "/issues/ALP-1", nil)
+	req.Header.Set(drawerHeader, "1")
+	req.AddCookie(sess)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readBody(t, resp)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(body, "ALP-2") || !strings.Contains(body, "Initial target") || !strings.Contains(body, "is blocked by") || !strings.Contains(body, "relates to") {
+		t.Fatalf("expected existing linked issue and link options in drawer, got %d:\n%s", resp.StatusCode, body)
+	}
+
+	// 2. Add new inward link (ALP-1 is blocked by ALP-3)
+	addReq := httptest.NewRequest(http.MethodPost, "/issues/ALP-1/links", strings.NewReader(url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+		"relation":   {"inward|Blocks"},
+		"target_key": {"alp-3"},
+	}.Encode()))
+	addReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	addReq.Header.Set(drawerHeader, "1")
+	addReq.AddCookie(sess)
+	addResp, err := app.Test(addReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addBody := readBody(t, addResp)
+	addResp.Body.Close()
+	if addResp.StatusCode != 200 || !strings.Contains(addBody, "ALP-3") || !strings.Contains(addBody, "Linked ALP-3") {
+		t.Fatalf("expected ALP-3 added to drawer links, got %d:\n%s", addResp.StatusCode, addBody)
+	}
+	inMap, _ := createdPayloads[0]["inwardIssue"].(map[string]any)
+	outMap, _ := createdPayloads[0]["outwardIssue"].(map[string]any)
+	if inMap["key"] != "ALP-1" || outMap["key"] != "ALP-3" {
+		t.Fatalf("expected inward link payload inward=ALP-1 outward=ALP-3, got %#v", createdPayloads[0])
+	}
+
+	// 3. Edit link L1 -> Relates ALP-4 (creates new link and deletes L1)
+	editReq := httptest.NewRequest(http.MethodPost, "/issues/ALP-1/links/L1/edit", strings.NewReader(url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+		"relation":   {"outward|Relates"},
+		"target_key": {"ALP-4"},
+	}.Encode()))
+	editReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	editReq.Header.Set(drawerHeader, "1")
+	editReq.AddCookie(sess)
+	editResp, err := app.Test(editReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editBody := readBody(t, editResp)
+	editResp.Body.Close()
+	if editResp.StatusCode != 200 || !strings.Contains(editBody, "ALP-4") || strings.Contains(editBody, "Initial target") {
+		t.Fatalf("expected L1 replaced by ALP-4, got %d:\n%s", editResp.StatusCode, editBody)
+	}
+
+	// 4. Delete link L2 (ALP-3)
+	delReq := httptest.NewRequest(http.MethodPost, "/issues/ALP-1/links/L2/delete", strings.NewReader(url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+	}.Encode()))
+	delReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	delReq.Header.Set(drawerHeader, "1")
+	delReq.AddCookie(sess)
+	delResp, err := app.Test(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delBody := readBody(t, delResp)
+	delResp.Body.Close()
+	if delResp.StatusCode != 200 || strings.Contains(delBody, "ALP-3") || !strings.Contains(delBody, "ALP-4") {
+		t.Fatalf("expected L2 deleted while ALP-4 remains, got %d:\n%s", delResp.StatusCode, delBody)
+	}
+	if len(deletedIDs) != 2 || deletedIDs[0] != "L1" || deletedIDs[1] != "L2" {
+		t.Fatalf("expected deleted IDs [L1 L2], got %v", deletedIDs)
+	}
+}
+
+func TestIssueDrawerLabelsAndCopyJiraLink(t *testing.T) {
+	var lastPutLabels []any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case r.URL.Path == "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case r.URL.Path == "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			fmt.Fprint(w, `{"total":1,"issues":[{"key":"ALP-1","fields":{"summary":"Board card","status":{"id":"1","name":"To Do"},"project":{"id":"100"}}}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/filter/my":
+			fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/search/jql":
+			fmt.Fprint(w, `{"isLast":true,"issues":[{"key":"ALP-1","fields":{"summary":"Board card","status":{"name":"To Do"},"project":{"id":"100"}}}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" && r.Method == http.MethodGet:
+			fmt.Fprint(w, `{"key":"ALP-1","fields":{"summary":"Board card","status":{"name":"To Do"},"project":{"id":"100"},"labels":["backend"]}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/editmeta":
+			fmt.Fprint(w, `{"fields":{"labels":{"name":"Labels","schema":{"type":"array","system":"labels"}}}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/transitions":
+			fmt.Fprint(w, `{"transitions":[]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/jql/autocompletedata/suggestions":
+			fmt.Fprint(w, `{"results":[{"value":"frontend"},{"value":"framework"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" && r.Method == http.MethodPut:
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			fields, _ := payload["fields"].(map[string]any)
+			lastPutLabels, _ = fields["labels"].([]any)
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// 1. Copy Jira link button appears on Sprint board and Search table
+	boardHTML := readBody(t, visit(t, app, "/", sess))
+	wantCopy := `class="copy-jira-link" data-copy-url="https://alpha.atlassian.net/browse/ALP-1"`
+	if !strings.Contains(boardHTML, wantCopy) {
+		t.Fatalf("expected copy Jira link button on board card, got:\n%s", boardHTML)
+	}
+	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"status = \"To Do\""}}, sess)
+	searchHTML := readBody(t, visit(t, app, "/search", sess))
+	if !strings.Contains(searchHTML, wantCopy) {
+		t.Fatalf("expected copy Jira link button on search row, got:\n%s", searchHTML)
+	}
+
+	// 2. Open drawer -> shows existing label, copy link button, and label autocomplete input
+	req := httptest.NewRequest(http.MethodGet, "/issues/ALP-1", nil)
+	req.Header.Set(drawerHeader, "1")
+	req.AddCookie(sess)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawerHTML := readBody(t, resp)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(drawerHTML, "backend") || !strings.Contains(drawerHTML, "data-label-search") || !strings.Contains(drawerHTML, wantCopy) {
+		t.Fatalf("expected drawer labels, autocomplete input, and copy link button, got %d:\n%s", resp.StatusCode, drawerHTML)
+	}
+
+	// 3. Label text search endpoint returns Jira suggestions
+	sugBody := readBody(t, visit(t, app, "/api/labels?q=fr", sess))
+	if !strings.Contains(sugBody, `"frontend"`) || !strings.Contains(sugBody, `"framework"`) {
+		t.Fatalf("expected label suggestions from /api/labels, got %s", sugBody)
+	}
+
+	// 4. Reject label with space (400), then Add / Edit / Delete label
+	badResp := postForm(t, app, "/issues/ALP-1/labels", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "label": {"has space"}}, sess)
+	if badResp.StatusCode != 400 {
+		t.Fatalf("expected 400 for label containing space, got %d", badResp.StatusCode)
+	}
+
+	postDrawer := func(path string, vals url.Values) (int, string) {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(vals.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set(drawerHeader, "1")
+		r.AddCookie(sess)
+		res, err := app.Test(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		return res.StatusCode, readBody(t, res)
+	}
+
+	st, html := postDrawer("/issues/ALP-1/labels", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "label": {"urgent"}})
+	if st != 200 || !strings.Contains(html, "urgent") || len(lastPutLabels) != 2 {
+		t.Fatalf("expected urgent added, status=%d labels=%v", st, lastPutLabels)
+	}
+
+	st, html = postDrawer("/issues/ALP-1/labels/edit", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "old_label": {"backend"}, "new_label": {"api"}})
+	if st != 200 || !strings.Contains(html, "api") || strings.Contains(html, `data-edit-label="backend"`) {
+		t.Fatalf("expected backend renamed to api, status=%d labels=%v", st, lastPutLabels)
+	}
+
+	st, html = postDrawer("/issues/ALP-1/labels/delete", url.Values{"site_id": {"site-a"}, "project_id": {"100"}, "label": {"urgent"}})
+	if st != 200 || strings.Contains(html, `data-edit-label="urgent"`) || !strings.Contains(html, "api") {
+		t.Fatalf("expected urgent deleted while api remains, status=%d labels=%v", st, lastPutLabels)
 	}
 }

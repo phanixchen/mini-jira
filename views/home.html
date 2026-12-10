@@ -73,6 +73,43 @@
       opacity: 1;
       transform: translate(1px, -1px);
     }
+    .key-link-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+    }
+    .copy-jira-link {
+      all: unset;
+      box-sizing: border-box;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 1.35rem;
+      height: 1.35rem;
+      border-radius: 4px;
+      color: var(--ink-muted);
+      cursor: pointer;
+      opacity: 0.65;
+      transition: opacity 140ms var(--ease-out), background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+    .copy-jira-link:hover {
+      opacity: 1;
+      background: var(--surface-subtle);
+      color: var(--ink);
+    }
+    .copy-jira-link:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+    .copy-jira-link.is-copied {
+      opacity: 1;
+      color: var(--ok-ink);
+    }
+    .copy-icon {
+      width: 0.85rem;
+      height: 0.85rem;
+      display: block;
+    }
 
     h1, h2, h3, h4, p { margin: 0; }
     h2 {
@@ -1093,6 +1130,105 @@
       margin-top: 1rem;
       font-size: var(--text-sm);
     }
+    .drawer-link-list {
+      list-style: none;
+      margin: 0 0 0.75rem;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+    .drawer-link-item {
+      padding: 0.55rem 0.7rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+    .drawer-link-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+    .drawer-link-main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.35rem;
+      font-size: var(--text-sm);
+      min-width: 0;
+    }
+    .drawer-link-rel {
+      color: var(--ink-muted);
+      font-weight: 500;
+    }
+    .drawer-link-key {
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .drawer-link-summary {
+      color: var(--ink);
+      word-break: break-word;
+    }
+    .drawer-link-status {
+      color: var(--ink-muted);
+    }
+    .drawer-link-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      flex-shrink: 0;
+    }
+    .drawer-link-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      align-items: center;
+    }
+    .drawer-link-form select,
+    .drawer-link-form input[type="text"] {
+      font-size: var(--text-sm);
+      padding: 0.32rem 0.5rem;
+    }
+    .drawer-link-form input[type="text"] {
+      width: 9.5rem;
+    }
+    .drawer-link-edit-wrap {
+      padding-top: 0.45rem;
+      margin-top: 0.2rem;
+      border-top: 1px solid var(--border);
+    }
+    .drawer-link-edit-wrap[hidden] { display: none; }
+    .drawer-label-list {
+      list-style: none;
+      margin: 0 0 0.65rem;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+    }
+    .drawer-label-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      padding: 0.2rem 0.45rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-size: var(--text-sm);
+      color: var(--ink);
+    }
+    .drawer-label-edit-wrap {
+      margin: 0.5rem 0 0.65rem;
+      padding: 0.55rem 0.7rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+    .drawer-label-edit-wrap[hidden] { display: none; }
 
     @media (max-width: 680px) {
       .app-header-inner,
@@ -1280,7 +1416,7 @@
             {{range .Cards}}
             <article class="board-card" data-card-key="{{.Key}}" data-assignee="{{.Assignee}}">
               <div class="board-card-top">
-                <div class="board-card-key">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}<strong>{{.Key}}</strong>{{end}}</div>
+                <div class="board-card-key">{{if .URL}}<span class="key-link-group"><a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a><button type="button" class="copy-jira-link" data-copy-url="{{.URL}}" title="複製 Jira 連結" aria-label="複製 {{.Key}} 的 Jira 連結"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></span>{{else}}<strong>{{.Key}}</strong>{{end}}</div>
                 <a href="/issues/{{.Key}}" class="board-card-edit open-drawer" data-issue-key="{{.Key}}">編輯</a>
               </div>
               <div class="board-card-epic" data-card-epic title="{{.Epic}}"{{if not .Epic}} style="display: none;"{{end}}>{{.Epic}}</div>
@@ -1477,7 +1613,7 @@
             <tbody>
               {{range .Search.Rows}}
               <tr data-row-key="{{.Key}}">
-                <td data-col="key" data-sort-value="{{.Key}}">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}{{.Key}}{{end}}</td>
+                <td data-col="key" data-sort-value="{{.Key}}">{{if .URL}}<span class="key-link-group"><a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a><button type="button" class="copy-jira-link" data-copy-url="{{.URL}}" title="複製 Jira 連結" aria-label="複製 {{.Key}} 的 Jira 連結"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></span>{{else}}{{.Key}}{{end}}</td>
                 <td data-col="summary">{{.Summary}}</td>
                 <td data-col="epic">{{if .Epic}}{{.Epic}}{{else}}無{{end}}</td>
                 <td data-col="status">{{.Status}}</td>
@@ -1725,6 +1861,38 @@
           }
         });
       }
+      document.addEventListener("click", function (e) {
+        var copyBtn = e.target.closest(".copy-jira-link");
+        if (!copyBtn) return;
+        e.preventDefault();
+        var url = copyBtn.dataset.copyUrl || "";
+        if (!url) return;
+        var markCopied = function () {
+          var origHTML = copyBtn.dataset.origHtml || copyBtn.innerHTML;
+          copyBtn.dataset.origHtml = origHTML;
+          copyBtn.classList.add("is-copied");
+          copyBtn.title = "已複製 Jira 連結";
+          copyBtn.innerHTML = '<svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+          clearTimeout(copyBtn._copyTimer);
+          copyBtn._copyTimer = setTimeout(function () {
+            copyBtn.classList.remove("is-copied");
+            copyBtn.title = "複製 Jira 連結";
+            copyBtn.innerHTML = origHTML;
+          }, 1200);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).then(markCopied).catch(function () {});
+        } else {
+          var ta = document.createElement("textarea");
+          ta.value = url;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand("copy"); markCopied(); } catch (err) {}
+          document.body.removeChild(ta);
+        }
+      });
       var drawer = document.getElementById("issue-drawer");
       if (!drawer || !window.fetch) return;
       var dirty = !!drawer.querySelector('[data-dirty="1"]');
@@ -1764,9 +1932,73 @@
           var nextLeft = !drawer.classList.contains("is-left");
           try { window.localStorage.setItem(drawerSideKey, nextLeft ? "left" : "right"); } catch (err) {}
           syncDrawerSide();
+          return;
+        }
+        var editLinkBtn = e.target.closest("[data-edit-link]");
+        if (editLinkBtn) {
+          var lid = editLinkBtn.dataset.editLink;
+          drawer.querySelectorAll("[data-link-edit-panel]").forEach(function (p) {
+            if (p.dataset.linkEditPanel === lid) {
+              p.hidden = !p.hidden;
+            } else {
+              p.hidden = true;
+            }
+          });
+          return;
+        }
+        if (e.target.closest("[data-cancel-link-edit]")) {
+          drawer.querySelectorAll("[data-link-edit-panel]").forEach(function (p) {
+            p.hidden = true;
+          });
+          return;
+        }
+        var editLabelBtn = e.target.closest("[data-edit-label]");
+        if (editLabelBtn) {
+          var lbl = editLabelBtn.dataset.editLabel;
+          drawer.querySelectorAll("[data-label-edit-panel]").forEach(function (p) {
+            if (p.dataset.labelEditPanel === lbl) {
+              p.hidden = !p.hidden;
+            } else {
+              p.hidden = true;
+            }
+          });
+          return;
+        }
+        if (e.target.closest("[data-cancel-label-edit]")) {
+          drawer.querySelectorAll("[data-label-edit-panel]").forEach(function (p) {
+            p.hidden = true;
+          });
+        }
+      });
+      var labelSearchTimer = null;
+      var fetchLabelSuggestions = function (q) {
+        var dl = drawer.querySelector("#drawer-label-suggestions");
+        if (!dl) return;
+        fetch("/api/labels?q=" + encodeURIComponent(q || ""))
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (!data || !Array.isArray(data.labels)) return;
+            dl.innerHTML = "";
+            data.labels.forEach(function (item) {
+              var opt = document.createElement("option");
+              opt.value = item;
+              dl.appendChild(opt);
+            });
+          })
+          .catch(function () {});
+      };
+      drawer.addEventListener("focusin", function (e) {
+        if (e.target.matches("[data-label-search]")) {
+          fetchLabelSuggestions(e.target.value);
         }
       });
       drawer.addEventListener("input", function (e) {
+        if (e.target.matches("[data-label-search]")) {
+          var val = e.target.value;
+          clearTimeout(labelSearchTimer);
+          labelSearchTimer = setTimeout(function () { fetchLabelSuggestions(val); }, 180);
+          return;
+        }
         if (e.target.closest("form[data-edit-form]") || e.target.getAttribute("form") === "drawer-edit-form") dirty = true;
       });
       drawer.addEventListener("change", function (e) {

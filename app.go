@@ -77,11 +77,14 @@ type drawerView struct {
 	EditEpic               bool
 	EditPriority           bool
 	EditStoryPoints        bool
+	EditLabels             bool
+	CanManageLinks         bool
 	EpicFieldID            string
 	StoryPointsFieldID     string
 	Priorities             []fieldOption
 	Assignees              []assignableUser
 	Epics                  []epicOption
+	LinkOptions            []linkDirectionOption
 	Transitions            []issueTransition
 	TargetSprint           *sprint
 	ScheduleDisabledReason string
@@ -674,6 +677,10 @@ func populateDrawerActions(ctx context.Context, p provider, entry session, curSi
 	if transitions, err := p.issueTransitions(ctx, entry.token, curSite.ID, dv.Issue.Key); err == nil {
 		dv.Transitions = transitions
 	}
+	if linkOpts, err := p.issueLinkTypes(ctx, entry.token, curSite.ID); err == nil && len(linkOpts) > 0 {
+		dv.LinkOptions = linkOpts
+		dv.CanManageLinks = true
+	}
 	meta, err := p.editFields(ctx, entry.token, curSite.ID, dv.Issue.Key)
 	if err != nil || len(meta) == 0 {
 		return
@@ -696,6 +703,8 @@ func populateDrawerActions(ctx context.Context, p provider, entry session, curSi
 				dv.EditEpic = true
 				dv.EpicFieldID = id
 			}
+		case id == "labels" || f.Schema.System == "labels":
+			dv.EditLabels = true
 		case id == "priority" || f.Schema.System == "priority":
 			dv.EditPriority = true
 			dv.Priorities = f.options()
@@ -1673,6 +1682,244 @@ func newApp(p provider, dataDir string) *fiber.App {
 			}
 			dv.Issue.Sprint = dv.TargetSprint.Name
 			dv.SavedMessage = "已加入 Sprint：" + dv.TargetSprint.Name + "。"
+			return commitDrawer(dv)
+		})
+	})
+	parseLinkOption := func(raw string, allowed []linkDirectionOption) (string, string, bool) {
+		dir, name, ok := strings.Cut(strings.TrimSpace(raw), "|")
+		if !ok || (dir != "outward" && dir != "inward") || strings.TrimSpace(name) == "" {
+			return "", "", false
+		}
+		if len(allowed) > 0 {
+			found := false
+			for _, opt := range allowed {
+				if opt.Value == raw {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return "", "", false
+			}
+		}
+		return dir, strings.TrimSpace(name), true
+	}
+	refreshDrawerLinks := func(ctx context.Context, entry session, curSite *site, curProj *project, dv *drawerView) {
+		if refreshed, err := p.issueDetail(ctx, entry.token, issueDetailQuery{
+			siteID:    curSite.ID,
+			siteURL:   curSite.URL,
+			projectID: curProj.ID,
+			boardID:   entry.scope.boardID,
+			issueKey:  dv.Issue.Key,
+		}); err == nil {
+			dv.Issue.Links = refreshed.Links
+		}
+	}
+	app.Post("/issues/:key/links", func(c fiber.Ctx) error {
+		return withDrawerWrite(c, "關聯票券", func(_ string, entry session, curSite *site, curProj *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error, commitDrawer func(*drawerView) error) error {
+			if len(dv.LinkOptions) == 0 {
+				if opts, err := p.issueLinkTypes(c.Context(), entry.token, curSite.ID); err == nil {
+					dv.LinkOptions = opts
+					dv.CanManageLinks = len(opts) > 0
+				}
+			}
+			dir, typeName, ok := parseLinkOption(c.FormValue("relation"), dv.LinkOptions)
+			if !ok {
+				dv.Error = "請選擇有效的關聯類型。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			targetKey := strings.ToUpper(strings.TrimSpace(c.FormValue("target_key")))
+			if targetKey == "" {
+				dv.Error = "請輸入要關聯的票號（例如 PROJ-123）。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			if strings.EqualFold(targetKey, dv.Issue.Key) {
+				dv.Error = "無法將票券關聯至自己。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			if err := p.createIssueLink(c.Context(), entry.token, curSite.ID, dv.Issue.Key, targetKey, dir, typeName); err != nil {
+				status, msg := jiraWriteError(err, "新增關聯失敗：", "無法連線至 Jira 新增關聯票券。")
+				dv.Error = msg
+				return renderDrawerOrHome(status, dv, "")
+			}
+			refreshDrawerLinks(c.Context(), entry, curSite, curProj, dv)
+			dv.SavedMessage = "已新增關聯票券：" + targetKey + "。"
+			return commitDrawer(dv)
+		})
+	})
+	app.Post("/issues/:key/links/:linkId/edit", func(c fiber.Ctx) error {
+		return withDrawerWrite(c, "修改關聯票券", func(_ string, entry session, curSite *site, curProj *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error, commitDrawer func(*drawerView) error) error {
+			linkID := strings.TrimSpace(c.Params("linkId"))
+			var existing *issueLink
+			for i := range dv.Issue.Links {
+				if dv.Issue.Links[i].ID == linkID {
+					existing = &dv.Issue.Links[i]
+					break
+				}
+			}
+			if existing == nil {
+				dv.Error = "找不到指定的關聯票券。"
+				return renderDrawerOrHome(404, dv, "")
+			}
+			if len(dv.LinkOptions) == 0 {
+				if opts, err := p.issueLinkTypes(c.Context(), entry.token, curSite.ID); err == nil {
+					dv.LinkOptions = opts
+					dv.CanManageLinks = len(opts) > 0
+				}
+			}
+			relation := strings.TrimSpace(c.FormValue("relation"))
+			dir, typeName, ok := parseLinkOption(relation, dv.LinkOptions)
+			if !ok {
+				dv.Error = "請選擇有效的關聯類型。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			targetKey := strings.ToUpper(strings.TrimSpace(c.FormValue("target_key")))
+			if targetKey == "" {
+				dv.Error = "請輸入要關聯的票號（例如 PROJ-123）。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			if strings.EqualFold(targetKey, dv.Issue.Key) {
+				dv.Error = "無法將票券關聯至自己。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			if existing.OptionValue == relation && strings.EqualFold(existing.TargetKey, targetKey) {
+				dv.SavedMessage = "已更新關聯票券。"
+				return commitDrawer(dv)
+			}
+			if err := p.createIssueLink(c.Context(), entry.token, curSite.ID, dv.Issue.Key, targetKey, dir, typeName); err != nil {
+				status, msg := jiraWriteError(err, "更新關聯失敗：", "無法連線至 Jira 更新關聯票券。")
+				dv.Error = msg
+				return renderDrawerOrHome(status, dv, "")
+			}
+			if err := p.deleteIssueLink(c.Context(), entry.token, curSite.ID, linkID); err != nil {
+				refreshDrawerLinks(c.Context(), entry, curSite, curProj, dv)
+				status, msg := jiraWriteError(err, "已建立新關聯，但移除舊關聯失敗：", "已建立新關聯，但無法連線至 Jira 移除舊關聯。")
+				dv.Error = msg
+				return renderDrawerOrHome(status, dv, "")
+			}
+			refreshDrawerLinks(c.Context(), entry, curSite, curProj, dv)
+			dv.SavedMessage = "已更新關聯票券：" + targetKey + "。"
+			return commitDrawer(dv)
+		})
+	})
+	app.Post("/issues/:key/links/:linkId/delete", func(c fiber.Ctx) error {
+		return withDrawerWrite(c, "刪除關聯票券", func(_ string, entry session, curSite *site, curProj *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error, commitDrawer func(*drawerView) error) error {
+			linkID := strings.TrimSpace(c.Params("linkId"))
+			if linkID == "" {
+				dv.Error = "無效的關聯票券 ID。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			if err := p.deleteIssueLink(c.Context(), entry.token, curSite.ID, linkID); err != nil {
+				status, msg := jiraWriteError(err, "刪除關聯失敗：", "無法連線至 Jira 刪除關聯票券。")
+				dv.Error = msg
+				return renderDrawerOrHome(status, dv, "")
+			}
+			dv.Issue.Links = slices.DeleteFunc(append([]issueLink(nil), dv.Issue.Links...), func(l issueLink) bool {
+				return l.ID == linkID
+			})
+			refreshDrawerLinks(c.Context(), entry, curSite, curProj, dv)
+			dv.SavedMessage = "已移除關聯票券。"
+			return commitDrawer(dv)
+		})
+	})
+	app.Get("/api/labels", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		curSite := entry.currentSite()
+		if entry.token == "" || curSite == nil {
+			return c.Status(401).JSON(fiber.Map{"labels": []string{}})
+		}
+		labels, err := p.suggestLabels(c.Context(), entry.token, curSite.ID, c.Query("q"))
+		if err != nil {
+			return c.Status(200).JSON(fiber.Map{"labels": []string{}})
+		}
+		if labels == nil {
+			labels = []string{}
+		}
+		return c.Status(200).JSON(fiber.Map{"labels": labels})
+	})
+	app.Post("/issues/:key/labels", func(c fiber.Ctx) error {
+		return withDrawerWrite(c, "新增 Label", func(_ string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error, commitDrawer func(*drawerView) error) error {
+			label := strings.TrimSpace(c.FormValue("label"))
+			if label == "" {
+				dv.Error = "請輸入要新增的 Label。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			if strings.ContainsAny(label, " \t\r\n") {
+				dv.Error = "Label 不可包含空白字元。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			next := append([]string(nil), dv.Issue.Labels...)
+			if !slices.Contains(next, label) {
+				next = append(next, label)
+				if err := p.updateIssue(c.Context(), entry.token, curSite.ID, dv.Issue.Key, map[string]any{"labels": next}); err != nil {
+					status, msg := jiraWriteError(err, "新增 Label 失敗：", "無法連線至 Jira 新增 Label。")
+					dv.Error = msg
+					return renderDrawerOrHome(status, dv, "")
+				}
+			}
+			dv.Issue.Labels = next
+			dv.SavedMessage = "已新增 Label：" + label + "。"
+			return commitDrawer(dv)
+		})
+	})
+	app.Post("/issues/:key/labels/edit", func(c fiber.Ctx) error {
+		return withDrawerWrite(c, "修改 Label", func(_ string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error, commitDrawer func(*drawerView) error) error {
+			oldLabel := strings.TrimSpace(c.FormValue("old_label"))
+			newLabel := strings.TrimSpace(c.FormValue("new_label"))
+			if oldLabel == "" || !slices.Contains(dv.Issue.Labels, oldLabel) {
+				dv.Error = "找不到指定的 Label。"
+				return renderDrawerOrHome(404, dv, "")
+			}
+			if newLabel == "" {
+				dv.Error = "請輸入新的 Label 名稱。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			if strings.ContainsAny(newLabel, " \t\r\n") {
+				dv.Error = "Label 不可包含空白字元。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			if oldLabel == newLabel {
+				dv.SavedMessage = "已更新 Label。"
+				return commitDrawer(dv)
+			}
+			var next []string
+			for _, cur := range dv.Issue.Labels {
+				val := cur
+				if cur == oldLabel {
+					val = newLabel
+				}
+				if !slices.Contains(next, val) {
+					next = append(next, val)
+				}
+			}
+			if err := p.updateIssue(c.Context(), entry.token, curSite.ID, dv.Issue.Key, map[string]any{"labels": next}); err != nil {
+				status, msg := jiraWriteError(err, "更新 Label 失敗：", "無法連線至 Jira 更新 Label。")
+				dv.Error = msg
+				return renderDrawerOrHome(status, dv, "")
+			}
+			dv.Issue.Labels = next
+			dv.SavedMessage = "已更新 Label：" + newLabel + "。"
+			return commitDrawer(dv)
+		})
+	})
+	app.Post("/issues/:key/labels/delete", func(c fiber.Ctx) error {
+		return withDrawerWrite(c, "刪除 Label", func(_ string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error, commitDrawer func(*drawerView) error) error {
+			label := strings.TrimSpace(c.FormValue("label"))
+			if label == "" {
+				dv.Error = "請指定要刪除的 Label。"
+				return renderDrawerOrHome(400, dv, "")
+			}
+			next := slices.DeleteFunc(append([]string(nil), dv.Issue.Labels...), func(cur string) bool {
+				return cur == label
+			})
+			if err := p.updateIssue(c.Context(), entry.token, curSite.ID, dv.Issue.Key, map[string]any{"labels": next}); err != nil {
+				status, msg := jiraWriteError(err, "刪除 Label 失敗：", "無法連線至 Jira 刪除 Label。")
+				dv.Error = msg
+				return renderDrawerOrHome(status, dv, "")
+			}
+			dv.Issue.Labels = next
+			dv.SavedMessage = "已刪除 Label：" + label + "。"
 			return commitDrawer(dv)
 		})
 	})
