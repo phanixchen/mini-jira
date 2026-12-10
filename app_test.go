@@ -2915,33 +2915,49 @@ func TestCreateIssueWithZeroAndTwoActiveSprints(t *testing.T) {
 	}
 }
 
+func boardSection(t *testing.T, html string) string {
+	t.Helper()
+	start := strings.Index(html, `aria-label="Sprint 看板"`)
+	if start < 0 {
+		t.Fatalf("missing sprint board section in:\n%s", html)
+	}
+	end := strings.Index(html[start:], `</section>`)
+	if end < 0 {
+		t.Fatalf("unterminated sprint board section in:\n%s", html)
+	}
+	return html[start : start+end]
+}
+
 func TestFullReuseAcceptanceJourney(t *testing.T) {
-	// Stateful fake Jira simulating a complete single-tab reuse workflow on ALP-83
+	// Stateful fake Jira simulating a complete single-tab reuse workflow on ALP-83 from a candidate batch
 	type fakeIssue struct {
-		key         string
-		summary     string
-		status      string
-		assigneeID  string
-		assignee    string
-		priorityID  string
-		priority    string
-		points      float64
-		inSprint51  bool
-		hasRichDesc bool
+		key        string
+		summary    string
+		status     string
+		assigneeID string
+		assignee   string
+		priorityID string
+		priority   string
+		points     float64
+		inSprint51 bool
 	}
 	issues := map[string]*fakeIssue{
 		"ALP-1": {
-			key: "ALP-1", summary: "Existing Sprint Card", status: "In Progress",
+			key: "ALP-1", summary: "Existing Sprint Card", status: "To Do",
 			assigneeID: "u-2", assignee: "Bob", priorityID: "3", priority: "Medium",
 			points: 2, inSprint51: true,
 		},
+		"ALP-81": {key: "ALP-81", summary: "Candidate 81", status: "To Do", priorityID: "3", priority: "Medium"},
+		"ALP-82": {key: "ALP-82", summary: "Candidate 82", status: "To Do", priorityID: "3", priority: "Medium"},
 		"ALP-83": {
 			key: "ALP-83", summary: "Pre-created Automation Ticket", status: "To Do",
-			priorityID: "3", priority: "Medium", points: 1, inSprint51: false, hasRichDesc: true,
+			priorityID: "3", priority: "Medium", points: 1, inSprint51: false,
 		},
+		"ALP-84": {key: "ALP-84", summary: "Candidate 84", status: "To Do", priorityID: "3", priority: "Medium"},
 	}
 	searchCalls := 0
 	var lastPutFields map[string]any
+	var lastTransitionID string
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -2984,19 +3000,20 @@ func TestFullReuseAcceptanceJourney(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"total": len(boardIssues), "issues": boardIssues})
 		case "/ex/jira/site-a/rest/api/3/search/jql":
 			searchCalls++
-			it := issues["ALP-83"]
-			fields := map[string]any{
-				"summary": it.summary,
-				"status":  map[string]any{"name": it.status},
-				"project": map[string]any{"id": "100"},
+			var batch []map[string]any
+			for _, k := range []string{"ALP-81", "ALP-82", "ALP-83", "ALP-84"} {
+				it := issues[k]
+				fields := map[string]any{
+					"summary": it.summary,
+					"status":  map[string]any{"name": it.status},
+					"project": map[string]any{"id": "100"},
+				}
+				if it.assignee != "" {
+					fields["assignee"] = map[string]any{"displayName": it.assignee}
+				}
+				batch = append(batch, map[string]any{"key": it.key, "fields": fields})
 			}
-			if it.assignee != "" {
-				fields["assignee"] = map[string]any{"displayName": it.assignee}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"isLast": true,
-				"issues": []map[string]any{{"key": it.key, "fields": fields}},
-			})
+			_ = json.NewEncoder(w).Encode(map[string]any{"isLast": true, "issues": batch})
 		case "/ex/jira/site-a/rest/api/3/issue/ALP-83/editmeta":
 			fmt.Fprint(w, `{"fields":{
 				"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}},
@@ -3048,12 +3065,23 @@ func TestFullReuseAcceptanceJourney(t *testing.T) {
 		case "/ex/jira/site-a/rest/api/3/issue/ALP-83/transitions":
 			it := issues["ALP-83"]
 			if r.Method == "POST" {
-				it.status = "In Progress"
+				var body struct {
+					Transition struct {
+						ID string `json:"id"`
+					} `json:"transition"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				lastTransitionID = body.Transition.ID
+				if body.Transition.ID != "21" {
+					http.Error(w, "unexpected transition id", 400)
+					return
+				}
+				it.status = "In Review"
 				w.WriteHeader(204)
 				return
 			}
 			if it.status == "To Do" {
-				fmt.Fprint(w, `{"transitions":[{"id":"21","name":"Start Progress","hasScreen":false,"to":{"name":"In Progress"},"fields":{}}]}`)
+				fmt.Fprint(w, `{"transitions":[{"id":"21","name":"Start Review","hasScreen":false,"to":{"name":"In Review"},"fields":{}}]}`)
 				return
 			}
 			fmt.Fprint(w, `{"transitions":[{"id":"31","name":"Done","hasScreen":false,"to":{"name":"Done"},"fields":{}}]}`)
@@ -3075,7 +3103,7 @@ func TestFullReuseAcceptanceJourney(t *testing.T) {
 	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
 	visit(t, app, "/", sess)
 
-	// 2. Save & run project shortcut
+	// 2. Save & run project shortcut -> loads candidate batch (ALP-81..ALP-84)
 	postForm(t, app, "/shortcuts", url.Values{"name": {"候選票"}, "type": {"jql"}, "jql": {"assignee is EMPTY"}}, sess)
 	home := readBody(t, visit(t, app, "/", sess))
 	re := regexp.MustCompile(`action="/shortcuts/([0-9a-f-]{36})/run"[^>]*>\s*<button[^>]*>候選票</button>`)
@@ -3102,14 +3130,14 @@ func TestFullReuseAcceptanceJourney(t *testing.T) {
 		t.Fatalf("expected ALP-83 drawer opened, got %d:\n%s", openResp.StatusCode, openBody)
 	}
 
-	// 4. Edit fields (summary, assignee, points) -> preserves original key & rich-text description
+	// 4. Edit fields (summary, assignee, points=5) -> preserves original key & rich-text description
 	editReq := httptest.NewRequest("POST", "/issues/ALP-83/edit", strings.NewReader(url.Values{
 		"site_id":      {"site-a"},
 		"project_id":   {"100"},
 		"summary":      {"Reused Payment Fix"},
 		"assignee":     {"u-1"},
 		"priority":     {"3"},
-		"story_points": {"3"},
+		"story_points": {"5"},
 	}.Encode()))
 	editReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	editReq.Header.Set("X-Mini-Jira-Drawer", "1")
@@ -3119,49 +3147,52 @@ func TestFullReuseAcceptanceJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	editResp.Body.Close()
-	if editResp.StatusCode != 200 || lastPutFields["description"] != nil || lastPutFields["summary"] != "Reused Payment Fix" {
+	if editResp.StatusCode != 200 || lastPutFields["description"] != nil || lastPutFields["summary"] != "Reused Payment Fix" || lastPutFields["customfield_10016"] != float64(5) {
 		t.Fatalf("expected diff-only edit preserving rich description, status=%d fields=%#v", editResp.StatusCode, lastPutFields)
 	}
 
-	// 5. Add ALP-83 to target Sprint 51
+	// 5. Add ALP-83 to target Sprint 51 -> verify confirmation with target sprint name
 	sprintResp := postForm(t, app, "/issues/ALP-83/sprint", url.Values{
 		"site_id":    {"site-a"},
 		"project_id": {"100"},
 		"sprint_id":  {"51"},
 	}, sess)
-	if sprintResp.StatusCode != 200 {
-		t.Fatalf("expected 200 scheduling ALP-83 into Sprint 51, got %d", sprintResp.StatusCode)
+	sprintBody := readBody(t, sprintResp)
+	if sprintResp.StatusCode != 200 || !strings.Contains(sprintBody, "已加入 Sprint：Sprint 51") {
+		t.Fatalf("expected 200 scheduling ALP-83 into Sprint 51, got %d:\n%s", sprintResp.StatusCode, sprintBody)
 	}
 
-	// 6. Transition ALP-83 to In Progress
+	// 6. Transition ALP-83 to In Review -> verify transition ID "21" and status feedback
 	trResp := postForm(t, app, "/issues/ALP-83/transition", url.Values{
 		"site_id":       {"site-a"},
 		"project_id":    {"100"},
 		"transition_id": {"21"},
 	}, sess)
-	if trResp.StatusCode != 200 {
-		t.Fatalf("expected 200 transitioning ALP-83, got %d", trResp.StatusCode)
+	trBody := readBody(t, trResp)
+	if trResp.StatusCode != 200 || lastTransitionID != "21" || !strings.Contains(trBody, "已轉換狀態為 In Review") {
+		t.Fatalf("expected 200 transitioning ALP-83 via id 21, got %d id=%q:\n%s", trResp.StatusCode, lastTransitionID, trBody)
 	}
 
-	// 7. Close drawer & check cached board (still only ALP-1 before manual reload) and intact search row
+	// 7. Close drawer & check cached board unchanged + search row reflects updated title/assignee/status/sprint without re-query
 	postForm(t, app, "/drawer/close", nil, sess)
 	beforeReload := readBody(t, visit(t, app, "/", sess))
 	if searchCalls != 1 {
 		t.Fatalf("reuse flow must not re-query search list, searchCalls=%d", searchCalls)
 	}
-	bStart := strings.Index(beforeReload, `aria-label="Sprint 看板"`)
-	bEnd := strings.Index(beforeReload[bStart:], `</section>`)
-	if strings.Contains(beforeReload[bStart:bStart+bEnd], "ALP-83") {
+	if strings.Contains(boardSection(t, beforeReload), "ALP-83") {
 		t.Fatalf("cached board must remain unchanged before manual reload")
 	}
+	for _, want := range []string{"ALP-81", "ALP-84", "Reused Payment Fix", "Alice", "In Review", "Sprint 51"} {
+		if !strings.Contains(beforeReload, want) {
+			t.Fatalf("expected %q in preserved search list after closing drawer", want)
+		}
+	}
 
-	// 8. Manual reload board -> ALP-83 now visible with reused Key, new title, Alice, 3 points, In Progress
+	// 8. Manual reload board -> ALP-83 now visible with reused Key, new title, Alice, 點數：5, In Review, Sprint 51
 	postForm(t, app, "/board/reload", nil, sess)
 	afterReload := readBody(t, visit(t, app, "/", sess))
-	bStart = strings.Index(afterReload, `aria-label="Sprint 看板"`)
-	bEnd = strings.Index(afterReload[bStart:], `</section>`)
-	boardHTML := afterReload[bStart : bStart+bEnd]
-	for _, want := range []string{"ALP-83", "Reused Payment Fix", "Alice", "3", "In Progress"} {
+	boardHTML := boardSection(t, afterReload)
+	for _, want := range []string{"Sprint 51", "ALP-83", "Reused Payment Fix", "Alice", "點數：5", "In Review"} {
 		if !strings.Contains(boardHTML, want) {
 			t.Fatalf("expected %q on reloaded board, got:\n%s", want, boardHTML)
 		}

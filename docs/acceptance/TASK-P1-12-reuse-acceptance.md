@@ -8,9 +8,9 @@
   2. 選擇站台（`Alpha Site`）→ 專案（`Alpha Project`）→ Scrum Board（`Alpha Scrum`，自動選用 `Sprint 51`）
   3. 建立並一鍵執行專案捷徑（「候選票」）
   4. 以局部側欄（`X-Mini-Jira-Drawer: 1`）開啟 `ALP-83`
-  5. 修改標題（`Reused Payment Fix`）、負責人（`Alice`）與點數（`3`），驗證僅提交變更欄位並保留原 Key 與富文字描述
+  5. 修改標題（`Reused Payment Fix`）、負責人（`Alice`）與點數（`5`），驗證僅提交變更欄位並保留原 Key 與富文字描述
   6. 加入目標 Sprint（`Sprint 51`）
-  7. 執行狀態轉換（`To Do` → `In Progress`）
+  7. 執行狀態轉換（`To Do` → `In Review`）
   8. 關閉側欄返回畫面，確認查詢清單零次重查且看板維持舊快取
   9. 手動點擊「重新載入看板」，確認 `ALP-83` 以原 Key、更新後標題／負責人／點數／狀態出現在看板上
 - **結果：** 通過（`go test -v ./...` 全部 34 項測試通過，無流程異常）。
