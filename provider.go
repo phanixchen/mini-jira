@@ -679,6 +679,14 @@ func (p provider) assignableUsers(ctx context.Context, token, siteID, projectKey
 	return slices.DeleteFunc(users, func(u assignableUser) bool { return u.AccountID == "" }), nil
 }
 
+func (p provider) priorities(ctx context.Context, token, siteID string) ([]fieldOption, error) {
+	var opts []fieldOption
+	if err := p.getJiraJSON(ctx, token, siteID, "/rest/api/3/priority", &opts); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(opts, func(o fieldOption) bool { return o.ID == "" || o.Name == "" }), nil
+}
+
 func (p provider) createIssue(ctx context.Context, token, siteID string, draft issueDraft) (createdIssue, error) {
 	fields := map[string]any{
 		"project":   map[string]string{"id": draft.ProjectID},

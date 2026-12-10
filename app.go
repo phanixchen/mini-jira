@@ -29,9 +29,33 @@ const callbackPath = "/oauth/callback"
 const callbackURL = baseURL + callbackPath
 const sessionCookie = "mini_jira_session"
 const drawerHeader = "X-Mini-Jira-Drawer"
+const modalHeader = "X-Mini-Jira-Modal"
+
+const (
+	pageBoard  = "board"
+	pageSearch = "search"
+)
 
 func isDrawerRequest(c fiber.Ctx) bool {
 	return c.Get(drawerHeader) == "1"
+}
+
+func isModalRequest(c fiber.Ctx) bool {
+	return c.Get(modalHeader) == "1"
+}
+
+func normalizeTab(raw string) string {
+	if raw == pageSearch || raw == "/search" {
+		return pageSearch
+	}
+	return pageBoard
+}
+
+func tabPath(tab string) string {
+	if tab == pageSearch {
+		return "/search"
+	}
+	return "/"
 }
 
 type scope struct {
@@ -212,35 +236,39 @@ type issueInput struct {
 }
 
 type createFormView struct {
-	SiteID                string
-	ProjectID             string
-	ReadOnly              bool
-	IssueTypes            []issueType
-	SelectedIssueType     string
-	HasSummary            bool
-	SummaryRequired       bool
-	HasDescription        bool
-	DescriptionRequired   bool
-	HasAssignee           bool
-	AssigneeRequired      bool
-	HasPriority           bool
-	PriorityRequired      bool
-	HasStoryPoints        bool
-	StoryPointsRequired   bool
-	StoryPointsFieldID    string
-	Priorities            []fieldOption
-	Assignees             []assignableUser
-	SpecialRequiredFields []string
-	JiraCreateURL         string
-	Input                 issueInput
-	CreateFrom            string
-	TargetSprint          *sprint
-	AddToSprint           bool
-	CreatedSprintName     string
-	PendingRetry          *pendingSprintRetry
-	Error                 string
-	CreatedKey            string
-	CreatedURL            string
+	SiteID                 string
+	ProjectID              string
+	ProjectName            string
+	ReturnTo               string
+	ReadOnly               bool
+	IssueTypes             []issueType
+	SelectedIssueType      string
+	HasSummary             bool
+	SummaryRequired        bool
+	HasDescription         bool
+	DescriptionRequired    bool
+	HasAssignee            bool
+	AssigneeRequired       bool
+	HasPriority            bool
+	PriorityRequired       bool
+	PriorityOnCreateScreen bool
+	PriorityWarning        string
+	HasStoryPoints         bool
+	StoryPointsRequired    bool
+	StoryPointsFieldID     string
+	Priorities             []fieldOption
+	Assignees              []assignableUser
+	SpecialRequiredFields  []string
+	JiraCreateURL          string
+	Input                  issueInput
+	CreateFrom             string
+	TargetSprint           *sprint
+	AddToSprint            bool
+	CreatedSprintName      string
+	PendingRetry           *pendingSprintRetry
+	Error                  string
+	CreatedKey             string
+	CreatedURL             string
 }
 
 type boardColumn struct {
@@ -700,16 +728,20 @@ func updateSearchRowInPlace(rows []searchRow, detail *issueDetail) []searchRow {
 	return updated
 }
 
-func homeData(entry session, message string, createForm *createFormView) fiber.Map {
+func homeData(entry session, activeTab, message string, createForm *createFormView, createModalOpen bool) fiber.Map {
+	activeTab = normalizeTab(activeTab)
 	var board *boardView
 	var currentSprint *sprint
 	var search *searchView
 	if _, _, _, ok := entry.activeBoardScope(); ok {
-		b := entry.board
-		board = &b
-		currentSprint = b.currentSprint()
-		s := entry.search
-		search = &s
+		if activeTab == pageBoard {
+			b := entry.board
+			board = &b
+			currentSprint = b.currentSprint()
+		} else {
+			s := entry.search
+			search = &s
+		}
 	}
 	var drawer *drawerView
 	if entry.drawer != nil {
@@ -718,20 +750,22 @@ func homeData(entry session, message string, createForm *createFormView) fiber.M
 		drawer = &copied
 	}
 	return fiber.Map{
-		"Message":        message,
-		"SignedIn":       entry.token != "",
-		"Sites":          entry.sites,
-		"CurrentSite":    entry.currentSite(),
-		"Projects":       entry.scope.projects,
-		"CurrentProject": entry.currentProject(),
-		"Boards":         entry.scope.boards,
-		"CurrentBoard":   entry.currentBoard(),
-		"Board":          board,
-		"CurrentSprint":  currentSprint,
-		"Search":         search,
-		"Drawer":         drawer,
-		"PendingSwitch":  entry.pendingSwitch,
-		"CreateForm":     createForm,
+		"ActiveTab":       activeTab,
+		"Message":         message,
+		"SignedIn":        entry.token != "",
+		"Sites":           entry.sites,
+		"CurrentSite":     entry.currentSite(),
+		"Projects":        entry.scope.projects,
+		"CurrentProject":  entry.currentProject(),
+		"Boards":          entry.scope.boards,
+		"CurrentBoard":    entry.currentBoard(),
+		"Board":           board,
+		"CurrentSprint":   currentSprint,
+		"Search":          search,
+		"Drawer":          drawer,
+		"PendingSwitch":   entry.pendingSwitch,
+		"CreateForm":      createForm,
+		"CreateModalOpen": createModalOpen && createForm != nil,
 	}
 }
 
@@ -756,6 +790,7 @@ func applyCreateMeta(form *createFormView, fields []createFieldMeta) {
 			form.AssigneeRequired = f.Required && !f.HasDefaultValue
 		case f.FieldID == "priority" || f.Schema.System == "priority":
 			form.HasPriority = true
+			form.PriorityOnCreateScreen = true
 			form.PriorityRequired = f.Required && !f.HasDefaultValue
 			form.Priorities = f.options()
 		case isStoryPointsField(f) && form.StoryPointsFieldID == "":
@@ -797,6 +832,7 @@ func loadCreateFormFrom(ctx context.Context, p provider, entry session, requeste
 	form := &createFormView{
 		SiteID:        curSite.ID,
 		ProjectID:     curProj.ID,
+		ProjectName:   curProj.Name,
 		JiraCreateURL: jiraURL(curSite.URL, "/secure/CreateIssue!default.jspa"),
 		CreateFrom:    createFrom,
 		TargetSprint:  targetSprint,
@@ -833,6 +869,12 @@ func loadCreateFormFrom(ctx context.Context, p provider, entry session, requeste
 		return form
 	}
 	applyCreateMeta(form, fields)
+	if !form.HasPriority || len(form.Priorities) == 0 {
+		if opts, err := p.priorities(ctx, entry.token, curSite.ID); err == nil && len(opts) > 0 {
+			form.HasPriority = true
+			form.Priorities = opts
+		}
+	}
 	if form.HasAssignee && curProj.Key != "" {
 		if users, err := p.assignableUsers(ctx, entry.token, curSite.ID, curProj.Key); err == nil {
 			form.Assignees = users
@@ -893,29 +935,49 @@ func newApp(p provider, dataDir string) *fiber.App {
 	store := sessions{entries: make(map[string]session)}
 	prefs := &prefStore{dataDir: dataDir}
 	shortcuts := &shortcutStore{dataDir: dataDir}
-	renderHome := func(c fiber.Ctx, status int, entry session, message string, form *createFormView) error {
-		if curSite, curProj, _, ok := entry.activeBoardScope(); ok {
-			if list, err := shortcuts.list(shortcutScope{entry.accountID, curSite.ID, curProj.ID}); err == nil {
-				entry.search.Shortcuts = list
+	renderPage := func(c fiber.Ctx, status int, tab string, entry session, message string, form *createFormView, modalOpen bool) error {
+		tab = normalizeTab(tab)
+		if form != nil && form.ReturnTo == "" {
+			form.ReturnTo = tab
+		}
+		if tab == pageSearch {
+			if curSite, curProj, _, ok := entry.activeBoardScope(); ok {
+				if list, err := shortcuts.list(shortcutScope{entry.accountID, curSite.ID, curProj.ID}); err == nil {
+					entry.search.Shortcuts = list
+				}
 			}
 		}
-		return c.Status(status).Render("home", homeData(entry, message, form))
+		return c.Status(status).Render("home", homeData(entry, tab, message, form, modalOpen))
 	}
-	app.Use(func(c fiber.Ctx) error {
-		c.Set("Cache-Control", "no-store")
-		c.Set("Referrer-Policy", "no-referrer")
-		return c.Next()
-	})
-	app.Get("/", func(c fiber.Ctx) error {
-		key := c.Cookies(sessionCookie)
-		entry := store.current(key)
+	renderHome := func(c fiber.Ctx, status int, entry session, message string, form *createFormView) error {
+		return renderPage(c, status, pageBoard, entry, message, form, false)
+	}
+	renderSearch := func(c fiber.Ctx, status int, entry session, message string, form *createFormView) error {
+		return renderPage(c, status, pageSearch, entry, message, form, false)
+	}
+	renderCreateView := func(c fiber.Ctx, status int, tab string, entry session, message string, form *createFormView) error {
+		tab = normalizeTab(tab)
+		if form != nil && form.ReturnTo == "" {
+			form.ReturnTo = tab
+		}
+		if isModalRequest(c) {
+			if form == nil {
+				form = &createFormView{Error: message}
+			} else if message != "" && form.Error == "" {
+				form.Error = message
+			}
+			return c.Status(status).Render("create_modal", form)
+		}
+		return renderPage(c, status, tab, entry, message, form, form != nil)
+	}
+	ensureScopeViews := func(c fiber.Ctx, key string, entry session, needSearch bool) session {
 		if _, _, _, ok := entry.activeBoardScope(); entry.token != "" && ok {
 			changed := false
 			if !entry.board.matches(entry.scope) {
 				entry.board, _ = loadBoard(c.Context(), p, entry, 0)
 				changed = true
 			}
-			if !entry.search.matches(entry.scope) || !entry.search.FiltersLoaded {
+			if needSearch && (!entry.search.matches(entry.scope) || !entry.search.FiltersLoaded) {
 				entry.search = ensureSearchView(c.Context(), p, entry)
 				changed = true
 			}
@@ -927,8 +989,45 @@ func newApp(p provider, dataDir string) *fiber.App {
 				})
 			}
 		}
+		return entry
+	}
+	app.Use(func(c fiber.Ctx) error {
+		c.Set("Cache-Control", "no-store")
+		c.Set("Referrer-Policy", "no-referrer")
+		return c.Next()
+	})
+	handleTabPage := func(tab string) fiber.Handler {
+		return func(c fiber.Ctx) error {
+			key := c.Cookies(sessionCookie)
+			entry := ensureScopeViews(c, key, store.current(key), tab == pageSearch)
+			openModal := c.Query("create") == "1" || c.Query("create_from") != "" || c.Query("issue_type") != "" || entry.pendingSprintRetry != nil
+			var form *createFormView
+			if openModal {
+				form = loadCreateFormFrom(c.Context(), p, entry, c.Query("issue_type"), c.Query("create_from"))
+			}
+			return renderPage(c, 200, tab, entry, "", form, openModal && form != nil)
+		}
+	}
+	app.Get("/", handleTabPage(pageBoard))
+	app.Get("/board", handleTabPage(pageBoard))
+	app.Get("/search", handleTabPage(pageSearch))
+	app.Get("/issues/new", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			if isModalRequest(c) {
+				return c.Status(401).Render("create_modal", &createFormView{Error: "登入已過期，請重新整理並登入。"})
+			}
+			return c.Redirect().To("/")
+		}
+		tab := normalizeTab(c.Query("return_to"))
+		entry = ensureScopeViews(c, key, entry, tab == pageSearch)
 		form := loadCreateFormFrom(c.Context(), p, entry, c.Query("issue_type"), c.Query("create_from"))
-		return renderHome(c, 200, entry, "", form)
+		if form == nil {
+			return renderCreateView(c, 400, tab, entry, "請先選擇站台與專案。", nil)
+		}
+		form.ReturnTo = tab
+		return renderCreateView(c, 200, tab, entry, "", form)
 	})
 	app.Post("/shortcuts", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
@@ -938,32 +1037,32 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		curSite, curProj, _, ok := entry.activeBoardScope()
 		if !ok {
-			return renderHome(c, 400, entry, "請先選擇 Board 後再建立捷徑。", nil)
+			return renderSearch(c, 400, entry, "請先選擇 Board 後再建立捷徑。", nil)
 		}
 		name := strings.TrimSpace(c.FormValue("name"))
 		kind := c.FormValue("type")
 		if name == "" {
-			return renderHome(c, 400, entry, "請輸入捷徑名稱。", loadCreateForm(c.Context(), p, entry, ""))
+			return renderSearch(c, 400, entry, "請輸入捷徑名稱。", nil)
 		}
 		item := queryShortcut{Name: name, Type: kind}
 		switch kind {
 		case searchModeFilter:
 			item.FilterID = strings.TrimSpace(c.FormValue("filter_id"))
 			if item.FilterID == "" {
-				return renderHome(c, 400, entry, "請選擇要保存的 Filter。", loadCreateForm(c.Context(), p, entry, ""))
+				return renderSearch(c, 400, entry, "請選擇要保存的 Filter。", nil)
 			}
 		case searchModeJQL:
 			item.JQL = strings.TrimSpace(c.FormValue("jql"))
 			if item.JQL == "" {
-				return renderHome(c, 400, entry, "請輸入要保存的 JQL。", loadCreateForm(c.Context(), p, entry, ""))
+				return renderSearch(c, 400, entry, "請輸入要保存的 JQL。", nil)
 			}
 		default:
-			return renderHome(c, 400, entry, "無效的捷徑類型。", loadCreateForm(c.Context(), p, entry, ""))
+			return renderSearch(c, 400, entry, "無效的捷徑類型。", nil)
 		}
 		if _, err := shortcuts.create(shortcutScope{entry.accountID, curSite.ID, curProj.ID}, item); err != nil {
-			return renderHome(c, 500, entry, "無法保存捷徑。", loadCreateForm(c.Context(), p, entry, ""))
+			return renderSearch(c, 500, entry, "無法保存捷徑。", nil)
 		}
-		return c.Redirect().To("/")
+		return c.Redirect().To("/search")
 	})
 	app.Post("/shortcuts/:id/update", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
@@ -973,24 +1072,24 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		curSite, curProj, _, ok := entry.activeBoardScope()
 		if !ok {
-			return renderHome(c, 400, entry, "請先選擇 Board 後再修改捷徑。", nil)
+			return renderSearch(c, 400, entry, "請先選擇 Board 後再修改捷徑。", nil)
 		}
 		name := strings.TrimSpace(c.FormValue("name"))
 		jql := strings.TrimSpace(c.FormValue("jql"))
 		if name == "" {
-			return renderHome(c, 400, entry, "請輸入捷徑名稱。", loadCreateForm(c.Context(), p, entry, ""))
+			return renderSearch(c, 400, entry, "請輸入捷徑名稱。", nil)
 		}
 		sc := shortcutScope{entry.accountID, curSite.ID, curProj.ID}
 		if _, err := shortcuts.update(sc, c.Params("id"), name, jql); err != nil {
 			if errors.Is(err, errEmptyShortcutJQL) {
-				return renderHome(c, 400, entry, "自訂 JQL 不可為空。", loadCreateForm(c.Context(), p, entry, ""))
+				return renderSearch(c, 400, entry, "自訂 JQL 不可為空。", nil)
 			}
 			if errors.Is(err, os.ErrNotExist) {
-				return renderHome(c, 404, entry, "找不到指定的捷徑。", loadCreateForm(c.Context(), p, entry, ""))
+				return renderSearch(c, 404, entry, "找不到指定的捷徑。", nil)
 			}
-			return renderHome(c, 500, entry, "無法更新捷徑。", loadCreateForm(c.Context(), p, entry, ""))
+			return renderSearch(c, 500, entry, "無法更新捷徑。", nil)
 		}
-		return c.Redirect().To("/")
+		return c.Redirect().To("/search")
 	})
 	handleSearch := func(c fiber.Ctx, build func(searchView) (searchInput, bool)) error {
 		key := c.Cookies(sessionCookie)
@@ -999,12 +1098,12 @@ func newApp(p provider, dataDir string) *fiber.App {
 			return c.Redirect().To("/")
 		}
 		if _, _, _, ok := entry.activeBoardScope(); !ok {
-			return c.Status(400).Render("home", homeData(entry, "請先選擇 Board 後再執行查詢。", nil))
+			return renderSearch(c, 400, entry, "請先選擇 Board 後再執行查詢。", nil)
 		}
 		sv := ensureSearchView(c.Context(), p, entry)
 		in, ok := build(sv)
 		if !ok {
-			return c.Redirect().To("/")
+			return c.Redirect().To("/search")
 		}
 		sv, status, err := executeSearch(c.Context(), p, entry, sv, in)
 		store.update(key, func(e *session) {
@@ -1012,9 +1111,9 @@ func newApp(p provider, dataDir string) *fiber.App {
 		})
 		if err != nil {
 			entry.search = sv
-			return renderHome(c, status, entry, "", loadCreateForm(c.Context(), p, entry, ""))
+			return renderSearch(c, status, entry, "", nil)
 		}
-		return c.Redirect().To("/")
+		return c.Redirect().To("/search")
 	}
 	app.Post("/shortcuts/:id/run", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
@@ -1024,11 +1123,11 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		curSite, curProj, _, ok := entry.activeBoardScope()
 		if !ok {
-			return renderHome(c, 400, entry, "請先選擇 Board 後再執行捷徑。", nil)
+			return renderSearch(c, 400, entry, "請先選擇 Board 後再執行捷徑。", nil)
 		}
 		item, err := shortcuts.get(shortcutScope{entry.accountID, curSite.ID, curProj.ID}, c.Params("id"))
 		if err != nil {
-			return renderHome(c, 404, entry, "找不到指定的捷徑。", loadCreateForm(c.Context(), p, entry, ""))
+			return renderSearch(c, 404, entry, "找不到指定的捷徑。", nil)
 		}
 		sv := ensureSearchView(c.Context(), p, entry)
 		sv, status, err := executeSearch(c.Context(), p, entry, sv, searchInput{
@@ -1041,9 +1140,9 @@ func newApp(p provider, dataDir string) *fiber.App {
 		})
 		if err != nil {
 			entry.search = sv
-			return renderHome(c, status, entry, "", loadCreateForm(c.Context(), p, entry, ""))
+			return renderSearch(c, status, entry, "", nil)
 		}
-		return c.Redirect().To("/")
+		return c.Redirect().To("/search")
 	})
 	app.Post("/search", func(c fiber.Ctx) error {
 		return handleSearch(c, func(searchView) (searchInput, bool) {
@@ -1088,25 +1187,25 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		curSite, curProj, curBoard, ok := entry.activeBoardScope()
 		if !ok {
-			return c.Status(400).Render("home", homeData(entry, "請先選擇站台、專案與 Board。", nil))
+			return renderHome(c, 400, entry, "請先選擇站台、專案與 Board。", nil)
 		}
 		sprintID, err := strconv.Atoi(c.FormValue("sprint_id"))
 		if err != nil || sprintID <= 0 {
-			return c.Status(400).Render("home", homeData(entry, "無效的 Sprint 選擇。", nil))
+			return renderHome(c, 400, entry, "無效的 Sprint 選擇。", nil)
 		}
 		bv := entry.board
 		if !bv.matches(entry.scope) {
 			var loadErr error
 			bv, loadErr = loadBoard(c.Context(), p, entry, 0)
 			if loadErr != nil {
-				return c.Status(502).Render("home", homeData(entry, bv.Error, nil))
+				return renderHome(c, 502, entry, bv.Error, nil)
 			}
 		}
 		if findSprint(bv.Sprints, sprintID) == nil {
-			return c.Status(400).Render("home", homeData(entry, "無效的 Sprint 選擇。", nil))
+			return renderHome(c, 400, entry, "無效的 Sprint 選擇。", nil)
 		}
 		if err := fetchSprintCards(c.Context(), p, entry.token, curSite, curProj, curBoard, &bv, sprintID); err != nil {
-			return c.Status(502).Render("home", homeData(entry, "無法取得看板卡片資料。", nil))
+			return renderHome(c, 502, entry, "無法取得看板卡片資料。", nil)
 		}
 		store.update(key, func(e *session) {
 			e.board = bv
@@ -1120,14 +1219,13 @@ func newApp(p provider, dataDir string) *fiber.App {
 			return c.Redirect().To("/")
 		}
 		if _, _, _, ok := entry.activeBoardScope(); !ok {
-			return c.Status(400).Render("home", homeData(entry, "請先選擇站台、專案與 Board。", nil))
+			return renderHome(c, 400, entry, "請先選擇站台、專案與 Board。", nil)
 		}
 		bv, err := loadBoard(c.Context(), p, entry, entry.board.SprintID)
 		if err != nil {
 			preserved := entry
 			preserved.board.Error = bv.Error
-			form := loadCreateForm(c.Context(), p, entry, "")
-			return renderHome(c, 502, preserved, "", form)
+			return renderHome(c, 502, preserved, "", nil)
 		}
 		store.update(key, func(e *session) {
 			e.board = bv
@@ -1187,7 +1285,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			return c.Status(status).Render("issue_drawer", dv)
 		}
 		entry.drawer = dv
-		return renderHome(c, status, entry, "", loadCreateForm(c.Context(), p, entry, ""))
+		return renderSearch(c, status, entry, "", nil)
 	})
 	withDrawerWrite := func(c fiber.Ctx, actionLabel string, fn func(key string, entry session, curSite *site, curProj *project, dv *drawerView, render func(int, *drawerView, string) error, commit func(*drawerView) error) error) error {
 		key := c.Cookies(sessionCookie)
@@ -1213,7 +1311,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			if dv != nil && dv.Issue != nil {
 				entry.drawer = dv
 			}
-			return renderHome(c, status, entry, homeMsg, loadCreateForm(c.Context(), p, entry, ""))
+			return renderSearch(c, status, entry, homeMsg, nil)
 		}
 		if c.FormValue("site_id") != curSite.ID || c.FormValue("project_id") != curProj.ID {
 			msg := "提交目標與目前選定的站台或專案不符，未送出" + actionLabel + "。"
@@ -1462,18 +1560,22 @@ func newApp(p provider, dataDir string) *fiber.App {
 		if isDrawerRequest(c) {
 			return c.SendStatus(204)
 		}
-		return c.Redirect().To("/")
+		return c.Redirect().To(tabPath(normalizeTab(c.FormValue("return_to"))))
 	})
 	app.Post("/issues", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
 		entry := store.current(key)
 		if entry.token == "" {
+			if isModalRequest(c) {
+				return c.Status(401).Render("create_modal", &createFormView{Error: "登入已過期，請重新整理並登入。"})
+			}
 			return c.Redirect().To("/")
 		}
+		returnTab := normalizeTab(c.FormValue("return_to"))
 		curSite := entry.currentSite()
 		curProj := entry.currentProject()
 		if curSite == nil || curProj == nil {
-			return c.Status(400).Render("home", homeData(entry, "請先選擇站台與專案。", nil))
+			return renderCreateView(c, 400, returnTab, entry, "請先選擇站台與專案。", nil)
 		}
 		siteID := c.FormValue("site_id")
 		projectID := c.FormValue("project_id")
@@ -1482,8 +1584,9 @@ func newApp(p provider, dataDir string) *fiber.App {
 		addToSprint := c.FormValue("add_to_sprint") == "1"
 		form := loadCreateFormFrom(c.Context(), p, entry, issueTypeID, createFrom)
 		if form == nil {
-			return c.Status(400).Render("home", homeData(entry, "請先選擇站台與專案。", nil))
+			return renderCreateView(c, 400, returnTab, entry, "請先選擇站台與專案。", nil)
 		}
+		form.ReturnTo = returnTab
 		form.AddToSprint = addToSprint
 		form.Input = issueInput{
 			Summary:     c.FormValue("summary"),
@@ -1494,31 +1597,31 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		if siteID != curSite.ID || projectID != curProj.ID {
 			form.Error = "提交目標與目前選定的站台或專案不符，未送出變更。"
-			return c.Status(400).Render("home", homeData(entry, "", form))
+			return renderCreateView(c, 400, returnTab, entry, "", form)
 		}
 		if form.ReadOnly {
-			return c.Status(403).Render("home", homeData(entry, "", form))
+			return renderCreateView(c, 403, returnTab, entry, "", form)
 		}
 		if form.Error != "" {
-			return c.Status(502).Render("home", homeData(entry, "", form))
+			return renderCreateView(c, 502, returnTab, entry, "", form)
 		}
 		if issueTypeID == "" || form.SelectedIssueType != issueTypeID {
 			form.Error = "無效的票種選擇。"
-			return c.Status(400).Render("home", homeData(entry, "", form))
+			return renderCreateView(c, 400, returnTab, entry, "", form)
 		}
 		if len(form.SpecialRequiredFields) > 0 {
 			form.Error = "此票種包含特殊必填欄位，請使用 Jira 原生畫面開票。"
-			return c.Status(400).Render("home", homeData(entry, "", form))
+			return renderCreateView(c, 400, returnTab, entry, "", form)
 		}
 		if addToSprint {
 			if form.TargetSprint == nil {
 				form.Error = "目前沒有可用的目標 Sprint，請取消勾選或先選擇 Sprint。"
-				return renderHome(c, 400, entry, "", form)
+				return renderCreateView(c, 400, returnTab, entry, "", form)
 			}
 			sprintID, err := strconv.Atoi(strings.TrimSpace(c.FormValue("sprint_id")))
 			if err != nil || sprintID != form.TargetSprint.ID {
 				form.Error = "目標 Sprint 與目前看板選定不符，未送出建立。"
-				return renderHome(c, 400, entry, "", form)
+				return renderCreateView(c, 400, returnTab, entry, "", form)
 			}
 		}
 		draft := issueDraft{ProjectID: curProj.ID, IssueTypeID: issueTypeID}
@@ -1526,7 +1629,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			draft.Summary = strings.TrimSpace(form.Input.Summary)
 			if form.SummaryRequired && draft.Summary == "" {
 				form.Error = "請輸入標題。"
-				return c.Status(400).Render("home", homeData(entry, "", form))
+				return renderCreateView(c, 400, returnTab, entry, "", form)
 			}
 		}
 		if form.HasDescription {
@@ -1534,47 +1637,53 @@ func newApp(p provider, dataDir string) *fiber.App {
 				draft.Description = form.Input.Description
 			} else if form.DescriptionRequired {
 				form.Error = "請輸入描述。"
-				return c.Status(400).Render("home", homeData(entry, "", form))
+				return renderCreateView(c, 400, returnTab, entry, "", form)
 			}
 		}
 		if form.HasAssignee {
 			draft.AssigneeAccountID = strings.TrimSpace(form.Input.Assignee)
 			if form.AssigneeRequired && draft.AssigneeAccountID == "" {
 				form.Error = "請選擇負責人。"
-				return c.Status(400).Render("home", homeData(entry, "", form))
+				return renderCreateView(c, 400, returnTab, entry, "", form)
 			}
 		}
+		var postCreatePriorityID string
 		if form.HasPriority {
-			draft.PriorityID = strings.TrimSpace(form.Input.Priority)
-			if form.PriorityRequired && draft.PriorityID == "" {
+			selectedPri := strings.TrimSpace(form.Input.Priority)
+			if form.PriorityRequired && selectedPri == "" {
 				form.Error = "請選擇優先級。"
-				return c.Status(400).Render("home", homeData(entry, "", form))
+				return renderCreateView(c, 400, returnTab, entry, "", form)
 			}
-			if draft.PriorityID != "" && len(form.Priorities) > 0 {
+			if selectedPri != "" && len(form.Priorities) > 0 {
 				valid := false
 				for _, opt := range form.Priorities {
-					if opt.ID == draft.PriorityID {
+					if opt.ID == selectedPri {
 						valid = true
 						break
 					}
 				}
 				if !valid {
 					form.Error = "無效的優先級選擇。"
-					return c.Status(400).Render("home", homeData(entry, "", form))
+					return renderCreateView(c, 400, returnTab, entry, "", form)
 				}
+			}
+			if form.PriorityOnCreateScreen {
+				draft.PriorityID = selectedPri
+			} else {
+				postCreatePriorityID = selectedPri
 			}
 		}
 		if form.HasStoryPoints {
 			rawPts := strings.TrimSpace(form.Input.StoryPoints)
 			if form.StoryPointsRequired && rawPts == "" {
 				form.Error = "請輸入點數。"
-				return c.Status(400).Render("home", homeData(entry, "", form))
+				return renderCreateView(c, 400, returnTab, entry, "", form)
 			}
 			if rawPts != "" {
 				pts, err := strconv.ParseFloat(rawPts, 64)
 				if err != nil {
 					form.Error = "點數必須為數字。"
-					return c.Status(400).Render("home", homeData(entry, "", form))
+					return renderCreateView(c, 400, returnTab, entry, "", form)
 				}
 				draft.StoryPointsFieldID = form.StoryPointsFieldID
 				draft.StoryPoints = &pts
@@ -1592,7 +1701,15 @@ func newApp(p provider, dataDir string) *fiber.App {
 			} else {
 				form.Error = "無法連線至 Jira 建立 issue。"
 			}
-			return renderHome(c, status, entry, "", form)
+			return renderCreateView(c, status, returnTab, entry, "", form)
+		}
+		if postCreatePriorityID != "" {
+			if err := p.updateIssue(c.Context(), entry.token, curSite.ID, created.Key, map[string]any{
+				"priority": map[string]string{"id": postCreatePriorityID},
+			}); err != nil {
+				_, msg := jiraWriteError(err, "但設定優先級失敗：", "但無法連線至 Jira 設定優先級。")
+				form.PriorityWarning = msg
+			}
 		}
 		form.CreatedKey = created.Key
 		form.CreatedURL = jiraURL(curSite.URL, "/browse/"+url.PathEscape(created.Key))
@@ -1614,7 +1731,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 				})
 				entry.pendingSprintRetry = retry
 				form.PendingRetry = retry
-				return renderHome(c, status, entry, "", form)
+				return renderCreateView(c, status, returnTab, entry, "", form)
 			}
 			form.CreatedSprintName = form.TargetSprint.Name
 		}
@@ -1623,39 +1740,46 @@ func newApp(p provider, dataDir string) *fiber.App {
 		})
 		entry.pendingSprintRetry = nil
 		form.PendingRetry = nil
-		return renderHome(c, 200, entry, "", form)
+		return renderCreateView(c, 200, returnTab, entry, "", form)
 	})
 	app.Post("/issues/retry-sprint", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
 		entry := store.current(key)
 		if entry.token == "" {
+			if isModalRequest(c) {
+				return c.Status(401).Render("create_modal", &createFormView{Error: "登入已過期，請重新整理並登入。"})
+			}
 			return c.Redirect().To("/")
 		}
+		returnTab := normalizeTab(c.FormValue("return_to"))
 		curSite := entry.currentSite()
 		curProj := entry.currentProject()
 		if curSite == nil || curProj == nil {
-			return renderHome(c, 400, entry, "請先選擇站台與專案。", nil)
+			return renderCreateView(c, 400, returnTab, entry, "請先選擇站台與專案。", nil)
 		}
 		form := loadCreateForm(c.Context(), p, entry, "")
+		if form != nil {
+			form.ReturnTo = returnTab
+		}
 		retry := entry.pendingSprintRetry
 		if retry == nil {
 			if form != nil {
 				form.Error = "目前沒有待重試的 Sprint 排程。"
 			}
-			return renderHome(c, 400, entry, "", form)
+			return renderCreateView(c, 400, returnTab, entry, "", form)
 		}
 		sprintID, err := strconv.Atoi(strings.TrimSpace(c.FormValue("sprint_id")))
 		if err != nil || !retry.matches(c.FormValue("site_id"), c.FormValue("project_id"), c.FormValue("issue_key"), sprintID) || retry.SiteID != curSite.ID || retry.ProjectID != curProj.ID {
 			if form != nil {
 				form.Error = "重試目標與原建立的票或 Sprint 不符，未送出排程。"
 			}
-			return renderHome(c, 400, entry, "", form)
+			return renderCreateView(c, 400, returnTab, entry, "", form)
 		}
 		if !slices.Contains(curSite.Scopes, jiraWriteScope) {
 			if form != nil {
 				form.Error = "目前站台未授權寫入權限（write:jira-work），無法加入 Sprint。"
 			}
-			return renderHome(c, 403, entry, "", form)
+			return renderCreateView(c, 403, returnTab, entry, "", form)
 		}
 		if err := p.addIssueToSprint(c.Context(), entry.token, retry.SiteID, retry.SprintID, retry.IssueKey); err != nil {
 			status, msg := jiraWriteError(err, "重試加入 Sprint 失敗：", "無法連線至 Jira 加入 Sprint。")
@@ -1668,7 +1792,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			if form != nil {
 				form.PendingRetry = &updated
 			}
-			return renderHome(c, status, entry, "", form)
+			return renderCreateView(c, status, returnTab, entry, "", form)
 		}
 		store.update(key, func(e *session) {
 			e.pendingSprintRetry = nil
@@ -1680,9 +1804,9 @@ func newApp(p provider, dataDir string) *fiber.App {
 			form.CreatedURL = retry.IssueURL
 			form.CreatedSprintName = retry.SprintName
 		}
-		return renderHome(c, 200, entry, "", form)
+		return renderCreateView(c, 200, returnTab, entry, "", form)
 	})
-	guardUnsavedSwitch := func(c fiber.Ctx, key string, entry session, target pendingSwitch) (bool, error) {
+	guardUnsavedSwitch := func(c fiber.Ctx, key string, entry session, returnTab string, target pendingSwitch) (bool, error) {
 		if entry.drawer == nil || entry.drawer.Issue == nil {
 			return false, nil
 		}
@@ -1714,7 +1838,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		})
 		entry.drawer = &copyDV
 		entry.pendingSwitch = ps
-		return true, renderHome(c, 409, entry, "", loadCreateForm(c.Context(), p, entry, ""))
+		return true, renderPage(c, 409, returnTab, entry, "", nil, false)
 	}
 	app.Post("/scope/cancel-switch", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
@@ -1725,7 +1849,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 		store.update(key, func(e *session) {
 			e.pendingSwitch = nil
 		})
-		return c.Redirect().To("/")
+		return c.Redirect().To(tabPath(normalizeTab(c.FormValue("return_to"))))
 	})
 	app.Post("/scope/site", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
@@ -1733,29 +1857,30 @@ func newApp(p provider, dataDir string) *fiber.App {
 		if entry.token == "" {
 			return c.Redirect().To("/")
 		}
+		returnTab := normalizeTab(c.FormValue("return_to"))
 		siteID := c.FormValue("site_id")
 		targetSite := findSite(entry.sites, siteID)
 		if targetSite == nil {
-			return c.Status(400).Render("home", homeData(entry, "無效的站台選擇。", nil))
+			return renderPage(c, 400, returnTab, entry, "無效的站台選擇。", nil, false)
 		}
-		if blocked, err := guardUnsavedSwitch(c, key, entry, pendingSwitch{"/scope/site", "site_id", siteID, targetSite.Name}); blocked {
+		if blocked, err := guardUnsavedSwitch(c, key, entry, returnTab, pendingSwitch{"/scope/site", "site_id", siteID, targetSite.Name}); blocked {
 			return err
 		}
 		sc, boardErr, err := restoreSiteScope(c.Context(), p, prefs, entry.accountID, entry.token, siteID)
 		if err != nil {
-			return c.Status(502).Render("home", homeData(entry, "無法取得該站台的專案清單。", nil))
+			return renderPage(c, 502, returnTab, entry, "無法取得該站台的專案清單。", nil, false)
 		}
 		if err := prefs.saveSite(entry.accountID, siteID); err != nil {
-			return c.Status(500).Render("home", homeData(entry, "無法保存站台偏好。", nil))
+			return renderPage(c, 500, returnTab, entry, "無法保存站台偏好。", nil, false)
 		}
 		store.update(key, func(e *session) {
 			e.scope = sc
 			e.clearViews()
 		})
 		if boardErr != nil {
-			return c.Status(502).Render("home", homeData(store.current(key), "無法取得該專案的 Scrum Board 清單。", nil))
+			return renderPage(c, 502, returnTab, store.current(key), "無法取得該專案的 Scrum Board 清單。", nil, false)
 		}
-		return c.Redirect().To("/")
+		return c.Redirect().To(tabPath(returnTab))
 	})
 	app.Post("/scope/project", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
@@ -1763,23 +1888,24 @@ func newApp(p provider, dataDir string) *fiber.App {
 		if entry.token == "" {
 			return c.Redirect().To("/")
 		}
+		returnTab := normalizeTab(c.FormValue("return_to"))
 		if entry.currentSite() == nil {
-			return c.Status(400).Render("home", homeData(entry, "請先選擇站台。", nil))
+			return renderPage(c, 400, returnTab, entry, "請先選擇站台。", nil, false)
 		}
 		projectID := c.FormValue("project_id")
 		targetProj := findProject(entry.scope.projects, projectID)
 		if targetProj == nil {
-			return c.Status(400).Render("home", homeData(entry, "無效的專案選擇。", nil))
+			return renderPage(c, 400, returnTab, entry, "無效的專案選擇。", nil, false)
 		}
-		if blocked, err := guardUnsavedSwitch(c, key, entry, pendingSwitch{"/scope/project", "project_id", projectID, targetProj.Name}); blocked {
+		if blocked, err := guardUnsavedSwitch(c, key, entry, returnTab, pendingSwitch{"/scope/project", "project_id", projectID, targetProj.Name}); blocked {
 			return err
 		}
 		boards, boardID, err := restoreProjectScope(c.Context(), p, prefs, entry.accountID, entry.token, entry.scope.siteID, projectID)
 		if err != nil {
-			return c.Status(502).Render("home", homeData(entry, "無法取得該專案的 Scrum Board 清單。", nil))
+			return renderPage(c, 502, returnTab, entry, "無法取得該專案的 Scrum Board 清單。", nil, false)
 		}
 		if err := prefs.saveProject(entry.accountID, entry.scope.siteID, projectID); err != nil {
-			return c.Status(500).Render("home", homeData(entry, "無法保存專案偏好。", nil))
+			return renderPage(c, 500, returnTab, entry, "無法保存專案偏好。", nil, false)
 		}
 		store.update(key, func(e *session) {
 			e.scope.projectID = projectID
@@ -1787,7 +1913,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			e.scope.boardID = boardID
 			e.clearViews()
 		})
-		return c.Redirect().To("/")
+		return c.Redirect().To(tabPath(returnTab))
 	})
 	app.Post("/scope/board", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
@@ -1795,25 +1921,26 @@ func newApp(p provider, dataDir string) *fiber.App {
 		if entry.token == "" {
 			return c.Redirect().To("/")
 		}
+		returnTab := normalizeTab(c.FormValue("return_to"))
 		if entry.currentProject() == nil {
-			return c.Status(400).Render("home", homeData(entry, "請先選擇專案。", nil))
+			return renderPage(c, 400, returnTab, entry, "請先選擇專案。", nil, false)
 		}
 		boardID, err := strconv.Atoi(c.FormValue("board_id"))
 		targetBoard := findBoard(entry.scope.boards, boardID)
 		if err != nil || boardID <= 0 || targetBoard == nil {
-			return c.Status(400).Render("home", homeData(entry, "無效的 Board 選擇。", nil))
+			return renderPage(c, 400, returnTab, entry, "無效的 Board 選擇。", nil, false)
 		}
-		if blocked, err := guardUnsavedSwitch(c, key, entry, pendingSwitch{"/scope/board", "board_id", strconv.Itoa(boardID), targetBoard.Name}); blocked {
+		if blocked, err := guardUnsavedSwitch(c, key, entry, returnTab, pendingSwitch{"/scope/board", "board_id", strconv.Itoa(boardID), targetBoard.Name}); blocked {
 			return err
 		}
 		if err := prefs.saveBoard(entry.accountID, entry.scope.siteID, entry.scope.projectID, boardID); err != nil {
-			return c.Status(500).Render("home", homeData(entry, "無法保存 Board 偏好。", nil))
+			return renderPage(c, 500, returnTab, entry, "無法保存 Board 偏好。", nil, false)
 		}
 		store.update(key, func(e *session) {
 			e.scope.boardID = boardID
 			e.clearViews()
 		})
-		return c.Redirect().To("/")
+		return c.Redirect().To(tabPath(returnTab))
 	})
 	app.Get("/login", func(c fiber.Ctx) error {
 		state := rand.Text()

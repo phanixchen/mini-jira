@@ -5,16 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mini Jira</title>
   <style>
-    body { margin: 2rem auto; padding: 0 1.25rem; max-width: 96vw; font: 1rem/1.6 system-ui, sans-serif; color: #202e38; }
+    body { margin: 1.5rem auto; padding: 0 1.25rem; max-width: 96vw; font: 1rem/1.6 system-ui, sans-serif; color: #202e38; }
     a { color: #174e81; }
+    .app-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; border-bottom: 1px solid #d0d7de; padding-bottom: 0.75rem; margin-bottom: 1.25rem; }
+    .app-header h1 { margin: 0; font-size: 1.5rem; }
+    .main-nav { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+    .nav-tab { text-decoration: none; padding: 0.4rem 0.9rem; border-radius: 6px; border: 1px solid transparent; color: #24292f; font-weight: 600; }
+    .nav-tab:hover { background: #f6f8fa; }
+    .nav-tab.active { background: #ddf4ff; border-color: #54aeff; color: #0969da; }
+    .btn-primary { display: inline-block; text-decoration: none; background: #0969da; color: #fff; border: 1px solid #0969da; border-radius: 6px; padding: 0.4rem 0.9rem; font-size: 0.95rem; font-weight: 600; cursor: pointer; }
+    .btn-primary:hover { background: #0860ca; }
     .scope-bar { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 1.5rem; }
     .scope-bar form { display: flex; gap: 0.5rem; align-items: end; }
     .scope-bar label { display: flex; flex-direction: column; font-size: 0.875rem; font-weight: 600; }
     .scope-summary { margin: 0 0 1rem; font-weight: 600; }
-    .create-issue { padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; margin-top: 1.5rem; }
-    .create-issue form { display: flex; flex-direction: column; gap: 0.75rem; max-width: 36rem; }
-    .create-issue label { display: flex; flex-direction: column; font-size: 0.875rem; font-weight: 600; gap: 0.25rem; }
-    .create-issue .issue-type-form { flex-direction: row; align-items: end; margin-bottom: 1rem; }
+    .modal-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(15, 23, 42, 0.48); display: flex; align-items: center; justify-content: center; padding: 1.25rem; box-sizing: border-box; }
+    .modal-backdrop.is-hidden { display: none; }
+    .modal-card { width: min(38rem, 96vw); max-height: 90vh; overflow-y: auto; background: #fff; border: 1px solid #d0d7de; border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,0.22); padding: 1.25rem 1.5rem; box-sizing: border-box; }
+    .modal-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+    .modal-header h2 { margin: 0; font-size: 1.25rem; }
+    .modal-close { background: transparent; border: 1px solid #d0d7de; border-radius: 4px; padding: 0.2rem 0.55rem; cursor: pointer; font-size: 1rem; line-height: 1.2; }
+    .modal-card .create-modal-form { display: flex; flex-direction: column; gap: 0.75rem; }
+    .modal-card label { display: flex; flex-direction: column; font-size: 0.875rem; font-weight: 600; gap: 0.25rem; }
+    .modal-card .issue-type-form { display: flex; flex-direction: row; gap: 0.5rem; align-items: end; margin-bottom: 1rem; }
+    .modal-footer { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.25rem; }
     .notice { padding: 0.75rem; border-radius: 4px; margin-bottom: 1rem; }
     .notice-ok { background: #dafbe1; border: 1px solid #4ac26b; }
     .notice-err { background: #ffebe9; border: 1px solid #ff8182; }
@@ -49,7 +63,18 @@
 </head>
 <body>
   <main>
-    <h1>Mini Jira</h1>
+    <header class="app-header">
+      <h1>Mini Jira</h1>
+      {{if .SignedIn}}
+      <nav class="main-nav" aria-label="主選單">
+        <a href="/" class="nav-tab{{if eq .ActiveTab "board"}} active{{end}}"{{if eq .ActiveTab "board"}} aria-current="page"{{end}}>Sprint 看板</a>
+        <a href="/search" class="nav-tab{{if eq .ActiveTab "search"}} active{{end}}"{{if eq .ActiveTab "search"}} aria-current="page"{{end}}>查詢目前專案</a>
+        {{if .CurrentProject}}
+        <a href="/issues/new?return_to={{.ActiveTab}}" class="btn-primary open-create-modal">＋ 開票</a>
+        {{end}}
+      </nav>
+      {{end}}
+    </header>
     {{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
     {{if .SignedIn}}
     {{if .Sites}}
@@ -61,6 +86,7 @@
     </p>
     <nav class="scope-bar" aria-label="工作範圍選擇">
       <form method="post" action="/scope/site">
+        <input type="hidden" name="return_to" value="{{.ActiveTab}}">
         <label>站台
           <select name="site_id">
             <option value="">選擇站台</option>
@@ -73,6 +99,7 @@
       </form>
       {{if .CurrentSite}}
       <form method="post" action="/scope/project">
+        <input type="hidden" name="return_to" value="{{.ActiveTab}}">
         <label>專案
           <select name="project_id">
             <option value="">選擇專案</option>
@@ -86,6 +113,7 @@
       {{end}}
       {{if .CurrentProject}}
       <form method="post" action="/scope/board">
+        <input type="hidden" name="return_to" value="{{.ActiveTab}}">
         <label>Scrum Board
           <select name="board_id">
             <option value="">選擇 Board</option>
@@ -103,9 +131,11 @@
       <p>側欄有未儲存的修改，確定要切換至「{{.PendingSwitch.TargetLabel}}」嗎？</p>
       <div style="display: flex; gap: 0.5rem;">
         <form method="post" action="/scope/cancel-switch">
+          <input type="hidden" name="return_to" value="{{.ActiveTab}}">
           <button type="submit">繼續編輯</button>
         </form>
         <form method="post" action="{{.PendingSwitch.Action}}">
+          <input type="hidden" name="return_to" value="{{.ActiveTab}}">
           <input type="hidden" name="{{.PendingSwitch.FieldName}}" value="{{.PendingSwitch.TargetID}}">
           <input type="hidden" name="discard_draft" value="1">
           <button type="submit">捨棄修改並切換</button>
@@ -134,7 +164,7 @@
             </div>
           </details>
           {{end}}
-          <a href="/?create_from=board#create-issue">從看板開票</a>
+          <a href="/issues/new?create_from=board&return_to=board" class="open-create-modal">從看板開票</a>
           <form method="post" action="/board/reload">
             <button type="submit">重新載入看板</button>
           </form>
@@ -189,7 +219,7 @@
       <div class="board-header">
         <h2>查詢目前專案（{{.CurrentProject.Name}}）</h2>
         <div class="header-actions">
-          <a href="/?create_from=list#create-issue">從清單開票</a>
+          <a href="/issues/new?create_from=list&return_to=search" class="open-create-modal">從清單開票</a>
           {{if .Search.Searched}}
           <form method="post" action="/search/reload">
             <button type="submit">重新查詢</button>
@@ -310,106 +340,10 @@
       {{end}}
     </section>
     {{end}}
-    {{if .CreateForm}}
-    <section id="create-issue" class="create-issue" aria-label="建立 Issue">
-      <h2>在 {{.CurrentProject.Name}} 開立新票</h2>
-      {{if and .CreateForm.CreatedKey (not .CreateForm.PendingRetry)}}
-      <p class="notice notice-ok" role="status">
-        已建立 <strong>{{.CreateForm.CreatedKey}}</strong>{{if .CreateForm.CreatedSprintName}}並加入 Sprint：<strong>{{.CreateForm.CreatedSprintName}}</strong>{{end}}{{if .CreateForm.CreatedURL}} — <a href="{{.CreateForm.CreatedURL}}" target="_blank" rel="noopener">開啟 Jira 原頁</a>{{end}}
-      </p>
-      {{end}}
-      {{if .CreateForm.PendingRetry}}
-      <div class="notice notice-err" role="alert">
-        <p>已建立 <strong>{{.CreateForm.PendingRetry.IssueKey}}</strong>{{if .CreateForm.PendingRetry.IssueURL}}（<a href="{{.CreateForm.PendingRetry.IssueURL}}" target="_blank" rel="noopener">開啟 Jira 原頁</a>）{{end}}，但尚未加入目標 Sprint：<strong>{{.CreateForm.PendingRetry.SprintName}}</strong>。</p>
-        {{if .CreateForm.PendingRetry.Error}}<p>{{.CreateForm.PendingRetry.Error}}</p>{{end}}
-        <form method="post" action="/issues/retry-sprint">
-          <input type="hidden" name="site_id" value="{{.CreateForm.PendingRetry.SiteID}}">
-          <input type="hidden" name="project_id" value="{{.CreateForm.PendingRetry.ProjectID}}">
-          <input type="hidden" name="issue_key" value="{{.CreateForm.PendingRetry.IssueKey}}">
-          <input type="hidden" name="sprint_id" value="{{.CreateForm.PendingRetry.SprintID}}">
-          <button type="submit">重試加入 Sprint（{{.CreateForm.PendingRetry.SprintName}}）</button>
-        </form>
-      </div>
-      {{end}}
-      {{if .CreateForm.Error}}
-      <p class="notice notice-err" role="alert">{{.CreateForm.Error}}</p>
-      {{end}}
-      {{if and (not .CreateForm.ReadOnly) .CreateForm.IssueTypes}}
-      <form class="issue-type-form" method="get" action="/">
-        {{if .CreateForm.CreateFrom}}<input type="hidden" name="create_from" value="{{.CreateForm.CreateFrom}}">{{end}}
-        <label>票種
-          <select name="issue_type">
-            {{range .CreateForm.IssueTypes}}
-            <option value="{{.ID}}"{{if eq $.CreateForm.SelectedIssueType .ID}} selected{{end}}>{{.Name}}</option>
-            {{end}}
-          </select>
-        </label>
-        <button type="submit">切換票種</button>
-      </form>
-      {{if .CreateForm.SpecialRequiredFields}}
-      <div class="notice notice-err">
-        <p>此票種包含本工具未支援的特殊必填欄位：{{range $i, $name := .CreateForm.SpecialRequiredFields}}{{if $i}}、{{end}}{{$name}}{{end}}。</p>
-        {{if .CreateForm.JiraCreateURL}}<p><a href="{{.CreateForm.JiraCreateURL}}" target="_blank" rel="noopener">前往 Jira 原生畫面開票</a></p>{{end}}
-      </div>
-      {{else}}
-      <form method="post" action="/issues">
-        <input type="hidden" name="site_id" value="{{.CreateForm.SiteID}}">
-        <input type="hidden" name="project_id" value="{{.CreateForm.ProjectID}}">
-        <input type="hidden" name="issue_type" value="{{.CreateForm.SelectedIssueType}}">
-        {{if .CreateForm.CreateFrom}}<input type="hidden" name="create_from" value="{{.CreateForm.CreateFrom}}">{{end}}
-        {{if .CreateForm.TargetSprint}}
-        <input type="hidden" name="sprint_id" value="{{.CreateForm.TargetSprint.ID}}">
-        <label style="flex-direction: row; align-items: center; gap: 0.5rem;">
-          <input type="checkbox" name="add_to_sprint" value="1"{{if .CreateForm.AddToSprint}} checked{{end}}>
-          加入目標 Sprint：{{.CreateForm.TargetSprint.Name}}
-        </label>
-        {{else}}
-        <p style="font-size: 0.85rem; color: #57606a; margin: 0;">目前無目標 Sprint，將建立未排入 Sprint 的票。</p>
-        {{end}}
-        {{if .CreateForm.HasSummary}}
-        <label>標題
-          <input type="text" name="summary" value="{{.CreateForm.Input.Summary}}"{{if .CreateForm.SummaryRequired}} required{{end}}>
-        </label>
-        {{end}}
-        {{if .CreateForm.HasDescription}}
-        <label>描述（純文字）
-          <textarea name="description" rows="4"{{if .CreateForm.DescriptionRequired}} required{{end}}>{{.CreateForm.Input.Description}}</textarea>
-        </label>
-        {{end}}
-        {{if .CreateForm.HasAssignee}}
-        <label>負責人
-          <select name="assignee"{{if .CreateForm.AssigneeRequired}} required{{end}}>
-            <option value="">未指派</option>
-            {{range .CreateForm.Assignees}}
-            <option value="{{.AccountID}}"{{if eq $.CreateForm.Input.Assignee .AccountID}} selected{{end}}>{{.DisplayName}}</option>
-            {{end}}
-          </select>
-        </label>
-        {{end}}
-        {{if .CreateForm.HasPriority}}
-        <label>優先級
-          <select name="priority"{{if .CreateForm.PriorityRequired}} required{{end}}>
-            <option value="">預設</option>
-            {{range .CreateForm.Priorities}}
-            <option value="{{.ID}}"{{if eq $.CreateForm.Input.Priority .ID}} selected{{end}}>{{.Name}}</option>
-            {{end}}
-          </select>
-        </label>
-        {{end}}
-        {{if .CreateForm.HasStoryPoints}}
-        <label>點數
-          <input type="number" step="any" name="story_points" value="{{.CreateForm.Input.StoryPoints}}"{{if .CreateForm.StoryPointsRequired}} required{{end}}>
-        </label>
-        {{end}}
-        <div><button type="submit">建立 Issue</button></div>
-      </form>
-      {{end}}
-      {{end}}
-    </section>
-    {{end}}
     {{else}}<p>沒有可用的 Jira 站台。</p><a href="/login">重新授權</a>{{end}}
     {{else}}<a href="/login">以 Atlassian 帳號登入</a>{{end}}
   </main>
+  <div id="create-issue-modal" class="modal-backdrop{{if not .CreateModalOpen}} is-hidden{{end}}">{{if .CreateModalOpen}}{{template "create_modal" .CreateForm}}{{end}}</div>
   <aside id="issue-drawer" class="issue-drawer">{{if .Drawer}}{{template "issue_drawer" .Drawer}}{{end}}</aside>
   <script>
     (function () {
@@ -446,6 +380,58 @@
         document.addEventListener("click", function (e) {
           if (filterDetails.open && !filterDetails.contains(e.target)) {
             filterDetails.open = false;
+          }
+        });
+      }
+      var createModal = document.getElementById("create-issue-modal");
+      if (createModal && window.fetch) {
+        var closeCreateModal = function () {
+          createModal.classList.add("is-hidden");
+          createModal.innerHTML = "";
+        };
+        var openCreateModal = function (url) {
+          createModal.classList.remove("is-hidden");
+          createModal.innerHTML = '<div class="modal-card"><p>載入開票表單中…</p></div>';
+          fetch(url, { headers: { "X-Mini-Jira-Modal": "1" } })
+            .then(function (r) { return r.text(); })
+            .then(function (html) { createModal.innerHTML = html; })
+            .catch(function () {
+              createModal.innerHTML = '<div class="modal-card"><div class="modal-header"><h2>開立新票</h2><button type="button" class="modal-close" data-close-modal>✕</button></div><p class="notice notice-err" role="alert">無法載入開票表單，請稍後再試。</p></div>';
+            });
+        };
+        document.addEventListener("click", function (e) {
+          var trigger = e.target.closest("a.open-create-modal");
+          if (trigger) {
+            e.preventDefault();
+            openCreateModal(trigger.getAttribute("href"));
+            return;
+          }
+          if (e.target === createModal || e.target.closest("[data-close-modal]")) {
+            e.preventDefault();
+            closeCreateModal();
+          }
+        });
+        document.addEventListener("keydown", function (e) {
+          if (e.key === "Escape" && !createModal.classList.contains("is-hidden")) {
+            closeCreateModal();
+          }
+        });
+        createModal.addEventListener("submit", function (e) {
+          if (e.target.matches("form[data-modal-type-form]")) {
+            e.preventDefault();
+            var qs = new URLSearchParams(new FormData(e.target)).toString();
+            openCreateModal(e.target.getAttribute("action") + "?" + qs);
+            return;
+          }
+          if (e.target.matches("form[data-modal-form]")) {
+            e.preventDefault();
+            var body = new URLSearchParams(new FormData(e.target));
+            fetch(e.target.getAttribute("action"), { method: "POST", body: body, headers: { "X-Mini-Jira-Modal": "1" } })
+              .then(function (r) { return r.text(); })
+              .then(function (html) { createModal.innerHTML = html; })
+              .catch(function () {
+                createModal.innerHTML = '<div class="modal-card"><div class="modal-header"><h2>開立新票</h2><button type="button" class="modal-close" data-close-modal>✕</button></div><p class="notice notice-err" role="alert">無法送出開票請求，請稍後再試。</p></div>';
+              });
           }
         });
       }

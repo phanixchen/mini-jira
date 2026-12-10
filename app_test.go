@@ -625,7 +625,7 @@ func TestCreateUnscheduledIssueWithoutBoard(t *testing.T) {
 	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
 	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
 
-	homeBody := readBody(t, visit(t, app, "/", sess))
+	homeBody := readBody(t, visit(t, app, "/issues/new", sess))
 	if !strings.Contains(homeBody, "尚未選擇 Board") || !strings.Contains(homeBody, "Story") || !strings.Contains(homeBody, "Alice") || !strings.Contains(homeBody, "High") {
 		t.Fatalf("expected create form with issue type and fields while board unselected, got:\n%s", homeBody)
 	}
@@ -871,7 +871,7 @@ func TestCreateFormHandlesReadOnlySitePaginatedMetaAndRequiredFields(t *testing.
 	// Read-only site hides submit form and blocks POST /issues with 403
 	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-ro"}}, sess)
 	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
-	roPage := readBody(t, visit(t, app, "/", sess))
+	roPage := readBody(t, visit(t, app, "/issues/new", sess))
 	if !strings.Contains(roPage, "write:jira-work") || strings.Contains(roPage, `action="/issues"`) {
 		t.Fatalf("read-only site should hide create form and explain permission, got:\n%s", roPage)
 	}
@@ -882,7 +882,7 @@ func TestCreateFormHandlesReadOnlySitePaginatedMetaAndRequiredFields(t *testing.
 	// Writable site with paginated createmeta + string allowedValues loads page 2 fields and enforces required priority
 	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-rw"}}, sess)
 	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
-	rwPage := readBody(t, visit(t, app, "/", sess))
+	rwPage := readBody(t, visit(t, app, "/issues/new", sess))
 	if !strings.Contains(rwPage, `name="story_points"`) || !strings.Contains(rwPage, "High") {
 		t.Fatalf("expected page 2 fields (priority & story_points) to load cleanly, got:\n%s", rwPage)
 	}
@@ -1187,11 +1187,11 @@ func TestSearchRequiresBoardAndScopesJQLAndFilterToProject(t *testing.T) {
 		t.Fatalf("expected zero Jira searches before board selected, got %d", len(seenJQLs))
 	}
 
-	// Select board (with 0 active sprints) -> search UI appears with saved Filter option
+	// Select board (with 0 active sprints) -> search UI appears with saved Filter option on /search
 	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
-	boardPage := readBody(t, visit(t, app, "/", sess))
-	if !strings.Contains(boardPage, `action="/search"`) || !strings.Contains(boardPage, "Unassigned Candidates") {
-		t.Fatalf("expected search form and saved filter option, got:\n%s", boardPage)
+	searchPage := readBody(t, visit(t, app, "/search", sess))
+	if !strings.Contains(searchPage, `action="/search"`) || !strings.Contains(searchPage, "Unassigned Candidates") {
+		t.Fatalf("expected search form and saved filter option, got:\n%s", searchPage)
 	}
 
 	// Search by JQL with OR + ORDER BY -> scoped cleanly, shows issue fields, filters out cross-project issue
@@ -1199,10 +1199,10 @@ func TestSearchRequiresBoardAndScopesJQLAndFilterToProject(t *testing.T) {
 		"mode": {"jql"},
 		"jql":  {`status = "To Do" OR summary ~ "order by date" ORDER BY updated DESC`},
 	}, sess)
-	if resp.StatusCode/100 != 3 || resp.Header.Get("Location") != "/" {
+	if resp.StatusCode/100 != 3 || resp.Header.Get("Location") != "/search" {
 		t.Fatalf("jql search: status %d loc %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
-	body := readBody(t, visit(t, app, "/", sess))
+	body := readBody(t, visit(t, app, "/search", sess))
 	if !strings.Contains(body, "ALP-88") || !strings.Contains(body, "Outside board filter issue") || !strings.Contains(body, "Backlog") || !strings.Contains(body, "Alice") || !strings.Contains(body, "Sprint 9") || !strings.Contains(body, `href="https://alpha.atlassian.net/browse/ALP-88"`) {
 		t.Fatalf("expected search result row with key/summary/status/assignee/sprint/link, got:\n%s", body)
 	}
@@ -1219,7 +1219,7 @@ func TestSearchRequiresBoardAndScopesJQLAndFilterToProject(t *testing.T) {
 		"mode":      {"filter"},
 		"filter_id": {"77"},
 	}, sess)
-	if resp.StatusCode/100 != 3 || resp.Header.Get("Location") != "/" {
+	if resp.StatusCode/100 != 3 || resp.Header.Get("Location") != "/search" {
 		t.Fatalf("filter search: status %d loc %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	wantJQL2 := `project = 100 AND (project in (ALP, OTH) AND (status = "To Do" OR assignee is EMPTY)) ORDER BY priority DESC`
@@ -1301,35 +1301,35 @@ func TestSearchPaginationReloadAndErrorStates(t *testing.T) {
 
 	// Batch 1: 50 items with Load More
 	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"assignee is EMPTY"}}, sess)
-	body := readBody(t, visit(t, app, "/", sess))
+	body := readBody(t, visit(t, app, "/search", sess))
 	if !strings.Contains(body, "已載入 50 筆") || !strings.Contains(body, "ALP-1") || !strings.Contains(body, "ALP-50") || strings.Contains(body, "ALP-51") || !strings.Contains(body, "載入更多") {
 		t.Fatalf("expected first batch of 50 with load more, got:\n%s", body)
 	}
 
 	// Batch 2: appends 50 -> 100 items
 	postForm(t, app, "/search/more", nil, sess)
-	body = readBody(t, visit(t, app, "/", sess))
+	body = readBody(t, visit(t, app, "/search", sess))
 	if !strings.Contains(body, "已載入 100 筆") || !strings.Contains(body, "ALP-1") || !strings.Contains(body, "ALP-100") || !strings.Contains(body, "載入更多") {
 		t.Fatalf("expected 100 accumulated items with load more, got:\n%s", body)
 	}
 
 	// Batch 3: appends final 5 -> 105 items, no more button
 	postForm(t, app, "/search/more", nil, sess)
-	body = readBody(t, visit(t, app, "/", sess))
+	body = readBody(t, visit(t, app, "/search", sess))
 	if !strings.Contains(body, "已載入 105 筆") || !strings.Contains(body, "ALP-105") || strings.Contains(body, `action="/search/more"`) {
 		t.Fatalf("expected 105 items without load more button, got:\n%s", body)
 	}
 
 	// Reload restarts from batch 1 (50 items)
 	postForm(t, app, "/search/reload", nil, sess)
-	body = readBody(t, visit(t, app, "/", sess))
+	body = readBody(t, visit(t, app, "/search", sess))
 	if !strings.Contains(body, "已載入 50 筆") || strings.Contains(body, "ALP-51") || !strings.Contains(body, "載入更多") {
 		t.Fatalf("expected reload to reset to first 50 items, got:\n%s", body)
 	}
 
 	// Empty results vs invalid JQL (400) vs read failure (502)
 	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"status = Empty"}}, sess)
-	emptyBody := readBody(t, visit(t, app, "/", sess))
+	emptyBody := readBody(t, visit(t, app, "/search", sess))
 	if !strings.Contains(emptyBody, "查無符合條件的票") {
 		t.Fatalf("expected empty result message, got:\n%s", emptyBody)
 	}
@@ -1405,12 +1405,12 @@ func TestSearchFilterPaginationPreservesJQLAndErrorClearsStaleResults(t *testing
 	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
 
 	// Transient myFilters failure shows error and retries on next visit instead of caching empty forever
-	firstPage := readBody(t, visit(t, app, "/", sess))
+	firstPage := readBody(t, visit(t, app, "/search", sess))
 	if !strings.Contains(firstPage, "無法載入已存 Filter 清單") || !sawIncludeFavs {
 		t.Fatalf("expected filter load error and includeFavourites=true, got:\n%s", firstPage)
 	}
 	failMyFilters = false
-	retryPage := readBody(t, visit(t, app, "/", sess))
+	retryPage := readBody(t, visit(t, app, "/search", sess))
 	if !strings.Contains(retryPage, "Team Filter") {
 		t.Fatalf("expected filter list to recover on revisit, got:\n%s", retryPage)
 	}
@@ -1508,8 +1508,8 @@ func TestShortcutsPersistRenameEditAndExecuteLiveFilter(t *testing.T) {
 		t.Fatalf("expected 3 shortcut json files in %s, got %d err=%v", scDir, len(entries), err)
 	}
 
-	// Extract UUIDs from rendered home page form actions (public web seam)
-	home := readBody(t, visit(t, app, "/", sess))
+	// Extract UUIDs from rendered search page form actions (public web seam)
+	home := readBody(t, visit(t, app, "/search", sess))
 	extractShortcutID := func(html, label string) string {
 		re := regexp.MustCompile(`action="/shortcuts/([0-9a-f-]{36})/run"[^>]*>\s*<button[^>]*>` + regexp.QuoteMeta(label) + `</button>`)
 		m := re.FindStringSubmatch(html)
@@ -1534,7 +1534,7 @@ func TestShortcutsPersistRenameEditAndExecuteLiveFilter(t *testing.T) {
 	// Restart app with same dataDir -> renamed shortcut and Filter shortcut still work
 	restarted := newScopeTestApp(upstream, dataDir)
 	sess2 := signIn(t, restarted, "granted")
-	restartedHome := readBody(t, visit(t, restarted, "/", sess2))
+	restartedHome := readBody(t, visit(t, restarted, "/search", sess2))
 	if !strings.Contains(restartedHome, "待認領") || strings.Contains(restartedHome, ">未指派<") {
 		t.Fatalf("expected renamed shortcut persisted after restart, got:\n%s", restartedHome)
 	}
@@ -1549,7 +1549,7 @@ func TestShortcutsPersistRenameEditAndExecuteLiveFilter(t *testing.T) {
 	// Change Jira Filter definition -> running Filter shortcut fetches live definition from batch 1
 	liveFilterJQL = `status = "In Review"`
 	postForm(t, restarted, "/shortcuts/"+filterID+"/run", nil, sess2)
-	body := readBody(t, visit(t, restarted, "/", sess2))
+	body := readBody(t, visit(t, restarted, "/search", sess2))
 	if !strings.Contains(body, "ALP-99") || !strings.Contains(body, "Updated filter hit") || seenTokens[2] != "" {
 		t.Fatalf("expected live updated filter result from batch 1, tokens=%q body:\n%s", seenTokens, body)
 	}
@@ -1625,7 +1625,7 @@ func TestShortcutsIsolateSameNameAcrossAccountSiteAndProject(t *testing.T) {
 	// Switch back to site-a / pa1 -> only sees pa1's shortcut
 	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess1)
 	postForm(t, app, "/scope/project", url.Values{"project_id": {"pa1"}}, sess1)
-	body := readBody(t, visit(t, app, "/", sess1))
+	body := readBody(t, visit(t, app, "/search", sess1))
 	if !strings.Contains(body, "labels = a1") || strings.Contains(body, "labels = a2") || strings.Contains(body, "labels = b1") {
 		t.Fatalf("expected only pa1 shortcut when switching back, got:\n%s", body)
 	}
@@ -1635,7 +1635,7 @@ func TestShortcutsIsolateSameNameAcrossAccountSiteAndProject(t *testing.T) {
 	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess2)
 	postForm(t, app, "/scope/project", url.Values{"project_id": {"pa1"}}, sess2)
 	postForm(t, app, "/scope/board", url.Values{"board_id": {"101"}}, sess2)
-	body2 := readBody(t, visit(t, app, "/", sess2))
+	body2 := readBody(t, visit(t, app, "/search", sess2))
 	if strings.Contains(body2, "labels = a1") || !strings.Contains(body2, "目前沒有已保存的捷徑") {
 		t.Fatalf("acct-2 must not see acct-1 shortcuts, got:\n%s", body2)
 	}
@@ -1765,11 +1765,11 @@ func TestIssueDrawerOpens83rdItemAndClosesWithoutRequeryingList(t *testing.T) {
 	}
 
 	// Close drawer -> 100 rows keep original order and NO re-query was sent to Jira
-	closeResp := postForm(t, app, "/drawer/close", nil, sess)
-	if closeResp.StatusCode/100 != 3 || closeResp.Header.Get("Location") != "/" {
+	closeResp := postForm(t, app, "/drawer/close", url.Values{"return_to": {"search"}}, sess)
+	if closeResp.StatusCode/100 != 3 || closeResp.Header.Get("Location") != "/search" {
 		t.Fatalf("close drawer: status %d loc %q", closeResp.StatusCode, closeResp.Header.Get("Location"))
 	}
-	afterClose := readBody(t, visit(t, app, "/", sess))
+	afterClose := readBody(t, visit(t, app, "/search", sess))
 	if strings.Contains(afterClose, "Plain description 84") || !strings.Contains(afterClose, "已載入 100 筆") {
 		t.Fatalf("expected drawer closed with 100 rows intact, got:\n%s", afterClose)
 	}
@@ -2031,14 +2031,14 @@ func TestEditIssueUpdatesRowInPlacePreservesRichTextAndHandlesRejection(t *testi
 	}
 
 	// 4. Close drawer -> 100 rows preserved with ALP-83 still present; Reload search -> ALP-83 exits unassigned results
-	postForm(t, app, "/drawer/close", nil, sess)
-	afterClose := readBody(t, visit(t, app, "/", sess))
+	postForm(t, app, "/drawer/close", url.Values{"return_to": {"search"}}, sess)
+	afterClose := readBody(t, visit(t, app, "/search", sess))
 	if !strings.Contains(afterClose, "已載入 100 筆") || !strings.Contains(afterClose, "Renamed 83") || !strings.Contains(afterClose, "Alice") || strings.Contains(afterClose, "Rejected Title") {
 		t.Fatalf("expected 100 rows preserved with saved values (not rejected draft), got:\n%s", afterClose)
 	}
 	postForm(t, app, "/search/reload", nil, sess)
 	postForm(t, app, "/search/more", nil, sess)
-	afterReload := readBody(t, visit(t, app, "/", sess))
+	afterReload := readBody(t, visit(t, app, "/search", sess))
 	if strings.Contains(afterReload, "ALP-83") {
 		t.Fatalf("assigned ALP-83 should exit unassigned list after reload:\n%s", afterReload)
 	}
@@ -3108,11 +3108,11 @@ func TestFullReuseAcceptanceJourney(t *testing.T) {
 
 	// 2. Save & run project shortcut -> loads candidate batch (ALP-81..ALP-84)
 	postForm(t, app, "/shortcuts", url.Values{"name": {"候選票"}, "type": {"jql"}, "jql": {"assignee is EMPTY"}}, sess)
-	home := readBody(t, visit(t, app, "/", sess))
+	searchPage := readBody(t, visit(t, app, "/search", sess))
 	re := regexp.MustCompile(`action="/shortcuts/([0-9a-f-]{36})/run"[^>]*>\s*<button[^>]*>候選票</button>`)
-	m := re.FindStringSubmatch(home)
+	m := re.FindStringSubmatch(searchPage)
 	if len(m) != 2 {
-		t.Fatalf("missing shortcut button on home:\n%s", home)
+		t.Fatalf("missing shortcut button on search page:\n%s", searchPage)
 	}
 	postForm(t, app, "/shortcuts/"+m[1]+"/run", nil, sess)
 	if searchCalls != 1 {
@@ -3177,16 +3177,17 @@ func TestFullReuseAcceptanceJourney(t *testing.T) {
 	}
 
 	// 7. Close drawer & check cached board unchanged + search row reflects updated title/assignee/status/sprint without re-query
-	postForm(t, app, "/drawer/close", nil, sess)
-	beforeReload := readBody(t, visit(t, app, "/", sess))
+	postForm(t, app, "/drawer/close", url.Values{"return_to": {"search"}}, sess)
+	beforeReloadBoard := readBody(t, visit(t, app, "/", sess))
+	beforeReloadSearch := readBody(t, visit(t, app, "/search", sess))
 	if searchCalls != 1 {
 		t.Fatalf("reuse flow must not re-query search list, searchCalls=%d", searchCalls)
 	}
-	if strings.Contains(boardSection(t, beforeReload), "ALP-83") {
+	if strings.Contains(boardSection(t, beforeReloadBoard), "ALP-83") {
 		t.Fatalf("cached board must remain unchanged before manual reload")
 	}
 	for _, want := range []string{"ALP-81", "ALP-84", "Reused Payment Fix", "Alice", "In Review", "Sprint 51"} {
-		if !strings.Contains(beforeReload, want) {
+		if !strings.Contains(beforeReloadSearch, want) {
 			t.Fatalf("expected %q in preserved search list after closing drawer", want)
 		}
 	}
@@ -3272,5 +3273,151 @@ func TestSprintBoardFollowsJiraColumnConfigOrder(t *testing.T) {
 	iDone := strings.Index(boardHTML, ">Done<")
 	if !(iTodo >= 0 && iTodo < iProg && iProg < iRev && iRev < iDone) {
 		t.Fatalf("expected Jira column order To Do -> In Progress -> In Review -> Done, got indices %d %d %d %d:\n%s", iTodo, iProg, iRev, iDone, boardHTML)
+	}
+}
+
+func TestMenuNavigationSplitsBoardAndSearchPages(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			fmt.Fprint(w, `{"total":1,"issues":[{"key":"ALP-1","fields":{"summary":"Board card","status":{"id":"1","name":"To Do"},"project":{"id":"100"}}}]}`)
+		case "/ex/jira/site-a/rest/api/3/filter/my":
+			fmt.Fprint(w, `[{"id":"77","name":"My Filter","jql":"status = Open"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// Board page ("/") shows menu + Sprint board, does NOT render search section or open create modal
+	boardPage := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(boardPage, `href="/search"`) || !strings.Contains(boardPage, `class="sprint-board"`) || !strings.Contains(boardPage, `open-create-modal`) {
+		t.Fatalf("expected menu, sprint board, and create modal trigger on /, got:\n%s", boardPage)
+	}
+	if strings.Contains(boardPage, `class="issue-search"`) || strings.Contains(boardPage, `class="create-modal-form"`) {
+		t.Fatalf("board page should not render search section or inline create form:\n%s", boardPage)
+	}
+
+	// Search page ("/search") shows menu + search section, does NOT render Sprint board
+	searchPage := readBody(t, visit(t, app, "/search", sess))
+	if !strings.Contains(searchPage, `class="issue-search"`) || !strings.Contains(searchPage, "My Filter") {
+		t.Fatalf("expected search section and filters on /search, got:\n%s", searchPage)
+	}
+	if strings.Contains(searchPage, `class="sprint-board"`) {
+		t.Fatalf("search page should not render sprint board:\n%s", searchPage)
+	}
+
+	// Switching board from /search preserves /search via return_to
+	resp := postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}, "return_to": {"search"}}, sess)
+	if resp.StatusCode/100 != 3 || resp.Header.Get("Location") != "/search" {
+		t.Fatalf("expected redirect back to /search, got %d loc=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+}
+
+func TestCreateModalAndPriorityFallbackWhenOmittedFromCreateScreen(t *testing.T) {
+	var createdFields map[string]any
+	var updatedFields map[string]any
+	var updatedKey string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case r.URL.Path == "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case r.URL.Path == "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes":
+			fmt.Fprint(w, `{"issueTypes":[{"id":"10001","name":"Task","subtask":false}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/createmeta/100/issuetypes/10001":
+			// Priority intentionally omitted from Jira Create screen
+			fmt.Fprint(w, `{"fields":[{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string","system":"summary"}}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/priority":
+			fmt.Fprint(w, `[{"id":"1","name":"Highest"},{"id":"2","name":"High"},{"id":"3","name":"Medium"}]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue" && r.Method == http.MethodPost:
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			createdFields, _ = payload["fields"].(map[string]any)
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"id":"1001","key":"ALP-99"}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-99" && r.Method == http.MethodPut:
+			updatedKey = "ALP-99"
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			updatedFields, _ = payload["fields"].(map[string]any)
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+
+	// Open create modal via AJAX header -> returns partial with Priority options from /rest/api/3/priority
+	req := httptest.NewRequest(http.MethodGet, "/issues/new?return_to=board", nil)
+	req.Header.Set(modalHeader, "1")
+	req.AddCookie(sess)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modalHTML := readBody(t, resp)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(modalHTML, `name="priority"`) || !strings.Contains(modalHTML, "Highest") || strings.Contains(modalHTML, "<html") {
+		t.Fatalf("expected create modal partial with fallback priorities, got %d:\n%s", resp.StatusCode, modalHTML)
+	}
+
+	// Submit create modal with priority=2 -> creates without priority on create screen, then updates priority via PUT
+	formBody := url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+		"issue_type": {"10001"},
+		"summary":    {"Urgent task"},
+		"priority":   {"2"},
+	}.Encode()
+	postReq := httptest.NewRequest(http.MethodPost, "/issues", strings.NewReader(formBody))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postReq.Header.Set(modalHeader, "1")
+	postReq.AddCookie(sess)
+	postResp, err := app.Test(postReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postHTML := readBody(t, postResp)
+	postResp.Body.Close()
+	if postResp.StatusCode != 200 || !strings.Contains(postHTML, "ALP-99") || strings.Contains(postHTML, "<html") {
+		t.Fatalf("expected 200 modal partial with ALP-99, got %d:\n%s", postResp.StatusCode, postHTML)
+	}
+	if _, sentOnCreate := createdFields["priority"]; sentOnCreate {
+		t.Fatalf("priority not on create screen must not be sent in POST /issue: %#v", createdFields)
+	}
+	priMap, _ := updatedFields["priority"].(map[string]any)
+	if updatedKey != "ALP-99" || priMap["id"] != "2" {
+		t.Fatalf("expected follow-up PUT /issue/ALP-99 with priority id=2, got key=%q fields=%#v", updatedKey, updatedFields)
 	}
 }
