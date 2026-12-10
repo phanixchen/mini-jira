@@ -580,55 +580,130 @@
     .issue-search {
       display: flex;
       flex-direction: column;
-      gap: 1.25rem;
+      gap: 1.1rem;
     }
-    .workbench-block {
-      padding-top: 1.15rem;
-      border-top: 1px solid var(--border);
+    .query-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 0.9rem 1.1rem;
     }
-    .workbench-block:first-of-type {
-      padding-top: 0;
-      border-top: none;
-    }
-    .shortcuts-header {
+    .query-panel-tabs {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
       gap: 0.75rem;
-      margin-bottom: 0.75rem;
+      padding-bottom: 0.75rem;
+      margin-bottom: 0.85rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .query-tab-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.2rem;
+      padding: 0.2rem;
+      background: var(--surface-subtle);
+      border-radius: var(--radius-md);
+    }
+    .query-tab {
+      border: none;
+      background: transparent;
+      color: var(--ink-muted);
+      padding: 0.32rem 0.8rem;
+      border-radius: var(--radius-sm);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
+    }
+    .query-tab:hover {
+      background: transparent;
+      color: var(--ink);
+    }
+    .query-tab.is-active {
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+    }
+    .query-tab-pane[hidden] { display: none; }
+    .shortcut-list-wrap {
+      position: relative;
+    }
+    .shortcut-list-wrap.is-collapsed {
+      max-height: 5.5rem;
+      overflow: hidden;
     }
     .shortcut-run-list {
       list-style: none;
       margin: 0;
       padding: 0;
       display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
+      flex-wrap: wrap;
+      gap: 0.45rem;
     }
     .shortcut-item {
-      display: flex;
-      flex-wrap: wrap;
+      display: inline-flex;
       align-items: center;
-      gap: 0.5rem;
-      padding: 0.5rem 0.7rem;
-      background: var(--surface);
+      gap: 0.3rem;
+      padding: 0.2rem 0.45rem 0.2rem 0.25rem;
+      background: var(--bg);
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
     }
-    .shortcut-edit-form {
-      display: inline-flex;
+    .shortcut-run-btn {
+      padding: 0.25rem 0.55rem;
+      border-color: transparent;
+      background: transparent;
+      font-weight: 500;
+    }
+    .shortcut-run-btn:hover {
+      background: var(--surface);
+      border-color: var(--border);
+    }
+    .shortcut-edit-link {
+      all: unset;
+      cursor: pointer;
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+      padding: 0.15rem 0.25rem;
+      border-radius: 4px;
+      transition: color 140ms var(--ease-out);
+    }
+    .shortcut-edit-link:hover {
+      color: var(--accent);
+      text-decoration: underline;
+    }
+    .shortcut-edit-link:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .shortcut-controls {
+      display: flex;
       flex-wrap: wrap;
-      gap: 0.4rem;
       align-items: center;
-      margin-left: auto;
+      gap: 0.75rem;
+      margin-top: 0.65rem;
+    }
+    .shortcut-edit-panel {
+      margin-top: 0.75rem;
+      padding-top: 0.75rem;
+      border-top: 1px solid var(--border);
+    }
+    .shortcut-edit-panel[hidden] { display: none; }
+    .shortcut-edit-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
     }
     .shortcut-edit-form input {
       font-size: var(--text-sm);
-      padding: 0.3rem 0.55rem;
+      padding: 0.35rem 0.55rem;
     }
     .shortcut-create-details {
-      margin-top: 0.75rem;
+      margin-top: 0;
     }
     .shortcut-create-details summary {
       cursor: pointer;
@@ -637,6 +712,9 @@
       color: var(--accent);
       display: inline-block;
       user-select: none;
+    }
+    .workbench-block {
+      padding-top: 0.5rem;
     }
     .search-forms {
       display: flex;
@@ -1237,92 +1315,141 @@
         </div>
       </div>
 
-      <div class="workbench-block">
-        <div class="search-forms">
-          <form method="post" action="/search">
-            <input type="hidden" name="mode" value="jql">
-            <label>JQL
-              <textarea id="search-jql-input" class="search-jql-textarea" name="jql" rows="3" placeholder="例如：assignee is EMPTY ORDER BY updated DESC">{{.Search.JQL}}</textarea>
-            </label>
-            <button type="submit" class="btn-primary">執行 JQL</button>
-          </form>
-          {{if .Search.Filters}}
-          <form method="post" action="/search">
-            <input type="hidden" name="mode" value="filter">
-            <label>已存 Filter
-              <select id="search-filter-select" name="filter_id">
-                <option value="">選擇已存 Filter</option>
-                {{range .Search.Filters}}
-                <option value="{{.ID}}" data-jql="{{.JQL}}"{{if eq $.Search.FilterID .ID}} selected{{end}}>{{.Name}}</option>
-                {{end}}
-              </select>
-            </label>
-            <button type="submit">執行 Filter</button>
-          </form>
-          {{else if .Search.FiltersError}}
-          <p class="notice notice-err" role="alert">{{.Search.FiltersError}}</p>
-          {{else}}
-          <p class="modal-hint">目前沒有可用的已存 Filter。</p>
-          {{end}}
+      <div class="query-panel" id="search-query-panel">
+        <div class="query-panel-tabs">
+          <div class="query-tab-group" role="tablist" aria-label="查詢方式">
+            <button type="button" class="query-tab is-active" role="tab" aria-selected="true" data-query-tab="shortcuts">專案捷徑</button>
+            <button type="button" class="query-tab" role="tab" aria-selected="false" data-query-tab="jql">JQL 查詢</button>
+          </div>
         </div>
-      </div>
 
-      <div class="workbench-block shortcuts-section">
-        <div class="shortcuts-header">
-          <h3>專案捷徑</h3>
-        </div>
-        {{if .Search.Shortcuts}}
-        <ul class="shortcut-run-list">
+        <div class="query-tab-pane shortcuts-section" role="tabpanel" data-query-pane="shortcuts">
+          {{if .Search.Shortcuts}}
+          <div class="shortcut-list-wrap is-collapsed" id="shortcut-list-wrap">
+            <ul class="shortcut-run-list">
+              {{range .Search.Shortcuts}}
+              <li class="shortcut-item">
+                <form method="post" action="/shortcuts/{{.ID}}/run">
+                  <button type="submit" class="shortcut-run-btn">{{.Name}}</button>
+                </form>
+                <button type="button" class="shortcut-edit-link" data-edit-shortcut="{{.ID}}">編輯</button>
+              </li>
+              {{end}}
+            </ul>
+          </div>
+          <div class="shortcut-controls">
+            <button type="button" class="btn-quiet" id="shortcut-expand-toggle" hidden>展開全部</button>
+            <details class="shortcut-create-details">
+              <summary>＋ 新增專案捷徑</summary>
+              <div class="search-forms" style="margin-top: 0.75rem;">
+                <form method="post" action="/shortcuts">
+                  <input type="hidden" name="type" value="jql">
+                  <label>新 JQL 捷徑名稱
+                    <input type="text" name="name" placeholder="例如：未指派">
+                  </label>
+                  <label>JQL
+                    <input type="text" name="jql" value="{{.Search.JQL}}" size="30">
+                  </label>
+                  <button type="submit">存成 JQL 捷徑</button>
+                </form>
+                {{if .Search.Filters}}
+                <form method="post" action="/shortcuts">
+                  <input type="hidden" name="type" value="filter">
+                  <label>新 Filter 捷徑名稱
+                    <input type="text" name="name" placeholder="例如：待辦清單">
+                  </label>
+                  <label>Filter
+                    <select name="filter_id">
+                      <option value="">選擇已存 Filter</option>
+                      {{range .Search.Filters}}
+                      <option value="{{.ID}}"{{if eq $.Search.FilterID .ID}} selected{{end}}>{{.Name}}</option>
+                      {{end}}
+                    </select>
+                  </label>
+                  <button type="submit">存成 Filter 捷徑</button>
+                </form>
+                {{end}}
+              </div>
+            </details>
+          </div>
           {{range .Search.Shortcuts}}
-          <li class="shortcut-item">
-            <form method="post" action="/shortcuts/{{.ID}}/run">
-              <button type="submit">{{.Name}}</button>
-            </form>
+          <div class="shortcut-edit-panel" data-shortcut-panel="{{.ID}}" hidden>
             <form class="shortcut-edit-form" method="post" action="/shortcuts/{{.ID}}/update">
               <input type="text" name="name" value="{{.Name}}" aria-label="捷徑名稱">
               {{if eq .Type "jql"}}
-              <input type="text" name="jql" value="{{.JQL}}" size="30" aria-label="自訂 JQL">
+              <input type="text" name="jql" value="{{.JQL}}" size="40" aria-label="自訂 JQL">
               {{end}}
-              <button type="submit" class="btn-quiet">更新捷徑</button>
+              <button type="submit" class="btn-primary">更新捷徑</button>
+              <button type="button" class="btn-quiet" data-close-shortcut-edit>取消</button>
             </form>
-          </li>
+          </div>
           {{end}}
-        </ul>
-        {{else}}
-        <p class="modal-hint">目前沒有已保存的捷徑。</p>
-        {{end}}
-        <details class="shortcut-create-details">
-          <summary>新增專案捷徑</summary>
-          <div class="search-forms" style="margin-top: 0.75rem;">
-            <form method="post" action="/shortcuts">
-              <input type="hidden" name="type" value="jql">
-              <label>新 JQL 捷徑名稱
-                <input type="text" name="name" placeholder="例如：未指派">
-              </label>
+          {{else}}
+          <p class="modal-hint" style="margin-bottom: 0.6rem;">目前沒有已保存的捷徑。</p>
+          <details class="shortcut-create-details">
+            <summary>＋ 新增專案捷徑</summary>
+            <div class="search-forms" style="margin-top: 0.75rem;">
+              <form method="post" action="/shortcuts">
+                <input type="hidden" name="type" value="jql">
+                <label>新 JQL 捷徑名稱
+                  <input type="text" name="name" placeholder="例如：未指派">
+                </label>
+                <label>JQL
+                  <input type="text" name="jql" value="{{.Search.JQL}}" size="30">
+                </label>
+                <button type="submit">存成 JQL 捷徑</button>
+              </form>
+              {{if .Search.Filters}}
+              <form method="post" action="/shortcuts">
+                <input type="hidden" name="type" value="filter">
+                <label>新 Filter 捷徑名稱
+                  <input type="text" name="name" placeholder="例如：待辦清單">
+                </label>
+                <label>Filter
+                  <select name="filter_id">
+                    <option value="">選擇已存 Filter</option>
+                    {{range .Search.Filters}}
+                    <option value="{{.ID}}"{{if eq $.Search.FilterID .ID}} selected{{end}}>{{.Name}}</option>
+                    {{end}}
+                  </select>
+                </label>
+                <button type="submit">存成 Filter 捷徑</button>
+              </form>
+              {{end}}
+            </div>
+          </details>
+          {{end}}
+        </div>
+
+        <div class="query-tab-pane" role="tabpanel" data-query-pane="jql" hidden>
+          <div class="search-forms">
+            <form method="post" action="/search">
+              <input type="hidden" name="mode" value="jql">
               <label>JQL
-                <input type="text" name="jql" value="{{.Search.JQL}}" size="30">
+                <textarea id="search-jql-input" class="search-jql-textarea" name="jql" rows="3" placeholder="例如：assignee is EMPTY ORDER BY updated DESC">{{.Search.JQL}}</textarea>
               </label>
-              <button type="submit">存成 JQL 捷徑</button>
+              <button type="submit" class="btn-primary">執行 JQL</button>
             </form>
             {{if .Search.Filters}}
-            <form method="post" action="/shortcuts">
-              <input type="hidden" name="type" value="filter">
-              <label>新 Filter 捷徑名稱
-                <input type="text" name="name" placeholder="例如：待辦清單">
-              </label>
-              <label>Filter
-                <select name="filter_id">
+            <form method="post" action="/search">
+              <input type="hidden" name="mode" value="filter">
+              <label>已存 Filter
+                <select id="search-filter-select" name="filter_id">
                   <option value="">選擇已存 Filter</option>
                   {{range .Search.Filters}}
-                  <option value="{{.ID}}"{{if eq $.Search.FilterID .ID}} selected{{end}}>{{.Name}}</option>
+                  <option value="{{.ID}}" data-jql="{{.JQL}}"{{if eq $.Search.FilterID .ID}} selected{{end}}>{{.Name}}</option>
                   {{end}}
                 </select>
               </label>
-              <button type="submit">存成 Filter 捷徑</button>
+              <button type="submit">執行 Filter</button>
             </form>
+            {{else if .Search.FiltersError}}
+            <p class="notice notice-err" role="alert">{{.Search.FiltersError}}</p>
+            {{else}}
+            <p class="modal-hint">目前沒有可用的已存 Filter。</p>
             {{end}}
           </div>
-        </details>
+        </div>
       </div>
 
       {{if .Search.Error}}
@@ -1429,6 +1556,65 @@
         document.addEventListener("click", function (e) {
           if (filterDetails.open && !filterDetails.contains(e.target)) {
             filterDetails.open = false;
+          }
+        });
+      }
+      var queryPanel = document.getElementById("search-query-panel");
+      if (queryPanel) {
+        var tabs = queryPanel.querySelectorAll("[data-query-tab]");
+        var panes = queryPanel.querySelectorAll("[data-query-pane]");
+        var listWrap = document.getElementById("shortcut-list-wrap");
+        var expandBtn = document.getElementById("shortcut-expand-toggle");
+        var updateShortcutOverflow = function () {
+          if (!listWrap || !expandBtn) return;
+          if (!listWrap.classList.contains("is-collapsed")) {
+            expandBtn.hidden = false;
+            expandBtn.textContent = "收合部分";
+            return;
+          }
+          var overflows = listWrap.scrollHeight > listWrap.clientHeight + 2;
+          expandBtn.hidden = !overflows;
+          expandBtn.textContent = "展開全部";
+        };
+        tabs.forEach(function (tab) {
+          tab.addEventListener("click", function () {
+            var target = tab.dataset.queryTab;
+            tabs.forEach(function (t) {
+              var active = t.dataset.queryTab === target;
+              t.classList.toggle("is-active", active);
+              t.setAttribute("aria-selected", active ? "true" : "false");
+            });
+            panes.forEach(function (p) {
+              p.hidden = p.dataset.queryPane !== target;
+            });
+            if (target === "shortcuts") updateShortcutOverflow();
+          });
+        });
+        if (expandBtn && listWrap) {
+          expandBtn.addEventListener("click", function () {
+            listWrap.classList.toggle("is-collapsed");
+            updateShortcutOverflow();
+          });
+          updateShortcutOverflow();
+          window.addEventListener("resize", updateShortcutOverflow);
+        }
+        queryPanel.addEventListener("click", function (e) {
+          var editBtn = e.target.closest("[data-edit-shortcut]");
+          if (editBtn) {
+            var id = editBtn.dataset.editShortcut;
+            queryPanel.querySelectorAll("[data-shortcut-panel]").forEach(function (panel) {
+              if (panel.dataset.shortcutPanel === id) {
+                panel.hidden = !panel.hidden;
+              } else {
+                panel.hidden = true;
+              }
+            });
+            return;
+          }
+          if (e.target.closest("[data-close-shortcut-edit]")) {
+            queryPanel.querySelectorAll("[data-shortcut-panel]").forEach(function (panel) {
+              panel.hidden = true;
+            });
           }
         });
       }

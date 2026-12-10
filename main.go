@@ -39,11 +39,7 @@ func loadDotEnv(path string) {
 }
 
 func defaultDataDir() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return filepath.Join(".", ".mini-jira")
-	}
-	return filepath.Join(dir, "mini-jira")
+	return filepath.Join(".", ".mini-jira")
 }
 
 func main() {
