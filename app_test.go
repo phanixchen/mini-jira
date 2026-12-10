@@ -1226,6 +1226,10 @@ func TestSearchRequiresBoardAndScopesJQLAndFilterToProject(t *testing.T) {
 	if len(seenJQLs) != 2 || seenJQLs[1] != wantJQL2 {
 		t.Fatalf("unexpected filter scoped JQL: got %q, want %q", seenJQLs, wantJQL2)
 	}
+	afterFilter := readBody(t, visit(t, app, "/search", sess))
+	if !strings.Contains(afterFilter, `<textarea id="search-jql-input"`) || !strings.Contains(afterFilter, `project in (ALP, OTH) AND (status = &#34;To Do&#34; OR assignee is EMPTY) ORDER BY priority DESC</textarea>`) {
+		t.Fatalf("expected saved filter JQL populated in JQL textarea, got:\n%s", afterFilter)
+	}
 }
 
 func TestSearchPaginationReloadAndErrorStates(t *testing.T) {

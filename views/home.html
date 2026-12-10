@@ -658,6 +658,12 @@
       font-weight: 500;
       color: var(--ink-muted);
     }
+    .search-jql-textarea {
+      width: min(40rem, 88vw);
+      min-height: 4.5rem;
+      font-size: var(--text-body);
+      line-height: 1.5;
+    }
     .results-meta {
       font-size: var(--text-sm);
       color: var(--ink-muted);
@@ -802,6 +808,7 @@
       position: fixed;
       top: 0;
       right: 0;
+      left: auto;
       z-index: 45;
       width: min(30rem, 94vw);
       height: 100vh;
@@ -810,7 +817,41 @@
       border-left: 1px solid var(--border);
       box-shadow: -8px 0 32px rgba(15, 23, 42, 0.1);
     }
+    .issue-drawer.is-left {
+      left: 0;
+      right: auto;
+      border-left: none;
+      border-right: 1px solid var(--border);
+      box-shadow: 8px 0 32px rgba(15, 23, 42, 0.1);
+    }
     .issue-drawer:empty { display: none; }
+    .drawer-header-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+    }
+    .drawer-loading {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.75rem;
+      padding: 2rem 1.5rem;
+      color: var(--ink-muted);
+      font-size: var(--text-sm);
+    }
+    .spinner {
+      width: 1.75rem;
+      height: 1.75rem;
+      border: 2.5px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 700ms linear infinite;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
     .drawer-inner {
       height: 100%;
       display: flex;
@@ -1166,7 +1207,7 @@
           <form method="post" action="/search">
             <input type="hidden" name="mode" value="jql">
             <label>JQL
-              <input type="text" name="jql" value="{{.Search.JQL}}" size="44" placeholder="例如：assignee is EMPTY ORDER BY updated DESC">
+              <textarea id="search-jql-input" class="search-jql-textarea" name="jql" rows="3" placeholder="例如：assignee is EMPTY ORDER BY updated DESC">{{.Search.JQL}}</textarea>
             </label>
             <button type="submit" class="btn-primary">執行 JQL</button>
           </form>
@@ -1174,10 +1215,10 @@
           <form method="post" action="/search">
             <input type="hidden" name="mode" value="filter">
             <label>已存 Filter
-              <select name="filter_id">
+              <select id="search-filter-select" name="filter_id">
                 <option value="">選擇已存 Filter</option>
                 {{range .Search.Filters}}
-                <option value="{{.ID}}"{{if eq $.Search.FilterID .ID}} selected{{end}}>{{.Name}}</option>
+                <option value="{{.ID}}" data-jql="{{.JQL}}"{{if eq $.Search.FilterID .ID}} selected{{end}}>{{.Name}}</option>
                 {{end}}
               </select>
             </label>
@@ -1346,6 +1387,16 @@
           }
         });
       }
+      var filterSelect = document.getElementById("search-filter-select");
+      var jqlInput = document.getElementById("search-jql-input");
+      if (filterSelect && jqlInput) {
+        filterSelect.addEventListener("change", function () {
+          var opt = filterSelect.options[filterSelect.selectedIndex];
+          if (opt && opt.dataset.jql) {
+            jqlInput.value = opt.dataset.jql;
+          }
+        });
+      }
       var createModal = document.getElementById("create-issue-modal");
       if (createModal && window.fetch) {
         var closeCreateModal = function () {
@@ -1401,6 +1452,44 @@
       var drawer = document.getElementById("issue-drawer");
       if (!drawer || !window.fetch) return;
       var dirty = !!drawer.querySelector('[data-dirty="1"]');
+      var drawerReqSeq = 0;
+      var drawerSideKey = "mini_jira_drawer_side";
+      var syncDrawerSide = function () {
+        var isLeft = false;
+        try { isLeft = window.localStorage.getItem(drawerSideKey) === "left"; } catch (e) {}
+        drawer.classList.toggle("is-left", isLeft);
+        var btn = drawer.querySelector("[data-toggle-drawer-side]");
+        if (btn) btn.textContent = isLeft ? "靠右顯示" : "靠左顯示";
+      };
+      syncDrawerSide();
+      var showDrawerLoading = function (issueKey) {
+        drawer.innerHTML =
+          '<div class="drawer-inner" role="region" aria-label="Issue 詳情側欄">' +
+            '<div class="drawer-pinned">' +
+              '<div class="drawer-header" style="margin-bottom: 0; padding-bottom: 0; border-bottom: none;">' +
+                '<div class="drawer-key" data-loading-key></div>' +
+                '<div class="drawer-header-actions">' +
+                  '<button type="button" class="btn-quiet" data-toggle-drawer-side title="切換側邊欄停靠位置">靠左顯示</button>' +
+                  '<form method="post" action="/drawer/close" data-close-drawer><button type="submit" class="btn-quiet">關閉側欄</button></form>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="drawer-loading" role="status" aria-live="polite">' +
+              '<div class="spinner" aria-hidden="true"></div>' +
+              '<span>載入票券資料中…</span>' +
+            '</div>' +
+          '</div>';
+        var keyEl = drawer.querySelector("[data-loading-key]");
+        if (keyEl) keyEl.textContent = issueKey || "票券詳情";
+        syncDrawerSide();
+      };
+      drawer.addEventListener("click", function (e) {
+        if (e.target.closest("[data-toggle-drawer-side]")) {
+          var nextLeft = !drawer.classList.contains("is-left");
+          try { window.localStorage.setItem(drawerSideKey, nextLeft ? "left" : "right"); } catch (err) {}
+          syncDrawerSide();
+        }
+      });
       drawer.addEventListener("input", function (e) {
         if (e.target.closest("form[data-edit-form]") || e.target.getAttribute("form") === "drawer-edit-form") dirty = true;
       });
@@ -1411,16 +1500,30 @@
         var link = e.target.closest("a.open-drawer");
         if (!link) return;
         e.preventDefault();
+        var seq = ++drawerReqSeq;
+        dirty = false;
+        showDrawerLoading(link.dataset.issueKey || "");
         fetch(link.getAttribute("href"), { headers: { "X-Mini-Jira-Drawer": "1" } })
           .then(function (r) { return r.text(); })
-          .then(function (html) { drawer.innerHTML = html; dirty = false; })
-          .catch(function () { drawer.innerHTML = '<div class="drawer-inner"><p class="notice notice-err" role="alert">無法載入票券側欄，請稍後再試。</p></div>'; });
+          .then(function (html) {
+            if (seq !== drawerReqSeq) return;
+            drawer.innerHTML = html;
+            dirty = false;
+            syncDrawerSide();
+          })
+          .catch(function () {
+            if (seq !== drawerReqSeq) return;
+            drawer.innerHTML = '<div class="drawer-inner"><div class="drawer-pinned"><div class="drawer-header" style="margin-bottom: 0; padding-bottom: 0; border-bottom: none;"><div class="drawer-key">票券詳情</div><div class="drawer-header-actions"><button type="button" class="btn-quiet" data-toggle-drawer-side title="切換側邊欄停靠位置">靠左顯示</button><form method="post" action="/drawer/close" data-close-drawer><button type="submit" class="btn-quiet">關閉側欄</button></form></div></div></div><div class="drawer-body"><p class="notice notice-err" role="alert" style="margin-top: 1rem;">無法載入票券側欄，請稍後再試。</p></div></div>';
+            syncDrawerSide();
+          });
       });
       drawer.addEventListener("submit", function (e) {
         if (e.target.matches("form[data-close-drawer]")) {
           e.preventDefault();
-          fetch("/drawer/close", { method: "POST", headers: { "X-Mini-Jira-Drawer": "1" } })
-            .then(function (r) { if (r.ok) { drawer.innerHTML = ""; dirty = false; } });
+          drawerReqSeq++;
+          drawer.innerHTML = "";
+          dirty = false;
+          fetch("/drawer/close", { method: "POST", headers: { "X-Mini-Jira-Drawer": "1" } });
           return;
         }
         if (e.target.matches("form[data-drawer-form]")) {
@@ -1431,6 +1534,7 @@
             .then(function (res) {
               drawer.innerHTML = res.html;
               dirty = !!drawer.querySelector('[data-dirty="1"]');
+              syncDrawerSide();
               if (res.ok) {
                 var inner = drawer.querySelector(".drawer-inner");
                 if (inner && inner.dataset.issueKey) {

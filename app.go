@@ -558,10 +558,14 @@ func executeSearch(ctx context.Context, p provider, entry session, sv searchView
 		rawJQL:        rawJQL,
 		nextPageToken: in.nextPageToken,
 	})
+	displayJQL := in.jql
+	if mode == searchModeFilter {
+		displayJQL = rawJQL
+	}
 	if err != nil {
 		status, msg := classifySearchError(err)
 		sv.Mode = mode
-		sv.JQL = in.jql
+		sv.JQL = displayJQL
 		sv.FilterID = in.filterID
 		if !in.appendRows {
 			sv.clearResults()
@@ -570,7 +574,7 @@ func executeSearch(ctx context.Context, p provider, entry session, sv searchView
 		return sv, status, err
 	}
 	sv.Mode = mode
-	sv.JQL = in.jql
+	sv.JQL = displayJQL
 	sv.ResolvedJQL = rawJQL
 	sv.FilterID = in.filterID
 	sv.FilterName = filterName
