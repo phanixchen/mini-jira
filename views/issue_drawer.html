@@ -129,11 +129,11 @@
         {{else if .ScheduleDisabledReason}}
         <button type="button" disabled>加入 Sprint</button>
         {{end}}
-        {{if and .CanClearSprints .Issue.Sprints}}
-        <form method="post" action="/issues/{{.Issue.Key}}/sprint/clear" data-drawer-form data-error-text="無法清除 Sprint 關聯，請稍後再試。">
+        {{if and .CanClearSprints .HasRemovableSprint}}
+        <form method="post" action="/issues/{{.Issue.Key}}/sprint/clear" data-drawer-form data-error-text="無法移出 Sprint，請稍後再試。">
           <input type="hidden" name="site_id" value="{{.SiteID}}">
           <input type="hidden" name="project_id" value="{{.ProjectID}}">
-          <button type="submit" class="btn-quiet">清除所有 Sprint 關聯</button>
+          <button type="submit" class="btn-quiet">移出進行中／未來 Sprint</button>
         </form>
         {{end}}
       </div>

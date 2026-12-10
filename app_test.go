@@ -3979,11 +3979,11 @@ func TestIssueDrawerExpandSprintsAndClearAllSprints(t *testing.T) {
 	}
 	drawerHTML := readBody(t, resp)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(drawerHTML, "共 2 個") || !strings.Contains(drawerHTML, "Sprint 49") || !strings.Contains(drawerHTML, "已結束") || !strings.Contains(drawerHTML, "Sprint 51") || !strings.Contains(drawerHTML, "進行中") || !strings.Contains(drawerHTML, "清除所有 Sprint 關聯") {
+	if resp.StatusCode != 200 || !strings.Contains(drawerHTML, "共 2 個") || !strings.Contains(drawerHTML, "Sprint 49") || !strings.Contains(drawerHTML, "已結束") || !strings.Contains(drawerHTML, "Sprint 51") || !strings.Contains(drawerHTML, "進行中") || !strings.Contains(drawerHTML, "移出進行中／未來 Sprint") {
 		t.Fatalf("expected expandable sprints list and clear button, got %d:\n%s", resp.StatusCode, drawerHTML)
 	}
 
-	// 2. Clear all Sprints -> sends customfield_10020=null and updates drawer to 未排入
+	// 2. Clear active/future Sprints -> sends customfield_10020=null, removes Sprint 51, honestly keeps closed Sprint 49
 	clrReq := httptest.NewRequest(http.MethodPost, "/issues/ALP-1/sprint/clear", strings.NewReader(url.Values{
 		"site_id":    {"site-a"},
 		"project_id": {"100"},
@@ -3999,7 +3999,7 @@ func TestIssueDrawerExpandSprintsAndClearAllSprints(t *testing.T) {
 	clrResp.Body.Close()
 	fields, _ := clearedPayload["fields"].(map[string]any)
 	val, hasKey := fields["customfield_10020"]
-	if clrResp.StatusCode != 200 || !hasKey || val != nil || !strings.Contains(clrHTML, "已清除所有 Sprint 關聯") || !strings.Contains(clrHTML, "未排入") || strings.Contains(clrHTML, `action="/issues/ALP-1/sprint/clear"`) {
-		t.Fatalf("expected all sprints cleared, status=%d payload=%#v html:\n%s", clrResp.StatusCode, clearedPayload, clrHTML)
+	if clrResp.StatusCode != 200 || !hasKey || val != nil || !strings.Contains(clrHTML, "已結束的歷史 Sprint 由 Jira 保留無法移除") || !strings.Contains(clrHTML, "Sprint 49") || strings.Contains(clrHTML, "Sprint 51") || strings.Contains(clrHTML, `action="/issues/ALP-1/sprint/clear"`) {
+		t.Fatalf("expected active sprint cleared and closed sprint preserved, status=%d payload=%#v html:\n%s", clrResp.StatusCode, clearedPayload, clrHTML)
 	}
 }

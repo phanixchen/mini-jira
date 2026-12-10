@@ -85,6 +85,7 @@ type drawerView struct {
 	EditStoryPoints        bool
 	EditLabels             bool
 	CanClearSprints        bool
+	HasRemovableSprint     bool
 	CanManageLinks         bool
 	EpicFieldID            string
 	StoryPointsFieldID     string
@@ -649,6 +650,15 @@ func resolveTargetSprint(entry session) *sprint {
 	return nil
 }
 
+func hasRemovableSprint(sprints []issueSprint) bool {
+	for _, sp := range sprints {
+		if !strings.EqualFold(sp.State, "closed") {
+			return true
+		}
+	}
+	return false
+}
+
 func populateDrawerTargetSprint(entry session, curSite *site, dv *drawerView) {
 	if dv == nil || dv.Issue == nil {
 		return
@@ -690,6 +700,7 @@ func populateDrawerActions(ctx context.Context, p provider, entry session, curSi
 		return
 	}
 	dv.CanClearSprints = true
+	dv.HasRemovableSprint = hasRemovableSprint(dv.Issue.Sprints)
 	if transitions, err := p.issueTransitions(ctx, entry.token, curSite.ID, dv.Issue.Key); err == nil {
 		dv.Transitions = transitions
 	}
@@ -1750,20 +1761,33 @@ func newApp(p provider, dataDir string) *fiber.App {
 					State: dv.TargetSprint.State,
 				})
 			}
+			dv.HasRemovableSprint = hasRemovableSprint(dv.Issue.Sprints)
 			dv.SavedMessage = "已加入 Sprint：" + dv.TargetSprint.Name + "。"
 			return commitDrawer(dv)
 		})
 	})
 	app.Post("/issues/:key/sprint/clear", func(c fiber.Ctx) error {
-		return withDrawerWrite(c, "清除 Sprint 關聯", func(_ string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error, commitDrawer func(*drawerView) error) error {
+		return withDrawerWrite(c, "移出 Sprint", func(_ string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error, commitDrawer func(*drawerView) error) error {
 			if err := p.clearIssueSprints(c.Context(), entry.token, curSite.ID, dv.Issue.Key, dv.Issue.SprintFieldID); err != nil {
-				status, msg := jiraWriteError(err, "清除 Sprint 關聯失敗：", "無法連線至 Jira 清除 Sprint 關聯。")
+				status, msg := jiraWriteError(err, "移出 Sprint 失敗：", "無法連線至 Jira 移出 Sprint。")
 				dv.Error = msg
 				return renderDrawerOrHome(status, dv, "")
 			}
-			dv.Issue.Sprints = nil
-			dv.Issue.Sprint = "未排入"
-			dv.SavedMessage = "已清除所有 Sprint 關聯。"
+			var remaining []issueSprint
+			for _, sp := range dv.Issue.Sprints {
+				if strings.EqualFold(sp.State, "closed") {
+					remaining = append(remaining, sp)
+				}
+			}
+			dv.Issue.Sprints = remaining
+			dv.HasRemovableSprint = false
+			if len(remaining) == 0 {
+				dv.Issue.Sprint = "未排入"
+				dv.SavedMessage = "已移出 Sprint 並回到 Backlog。"
+			} else {
+				dv.Issue.Sprint = remaining[len(remaining)-1].Name
+				dv.SavedMessage = "已移出進行中／未來 Sprint（已結束的歷史 Sprint 由 Jira 保留無法移除）。"
+			}
 			return commitDrawer(dv)
 		})
 	})
