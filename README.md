@@ -67,3 +67,9 @@
 - 本專案為獨立開發的非官方第三方工具，與 Atlassian Pty Ltd. 或 Jira 無任何官方關聯、贊助或背書關係。
 - 「Atlassian」與「Jira」皆為 Atlassian Pty Ltd. 之註冊商標。
 - 本軟體以「現狀（AS IS）」提供，不附帶任何明示或默示之擔保；使用本工具操作 Jira 資料之風險由使用者自行承擔。
+
+## 授權（License）
+
+本專案採用 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) 授權。
+- 可自由於個人或組織內部使用與修改，並請保留原始出處與授權聲明。
+- 若修改本專案並透過網路對外提供服務（例如 SaaS），依 AGPL-3.0 條款須同步以相同授權公開修改後的完整原始碼。
