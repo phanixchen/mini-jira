@@ -3421,3 +3421,110 @@ func TestCreateModalAndPriorityFallbackWhenOmittedFromCreateScreen(t *testing.T)
 		t.Fatalf("expected follow-up PUT /issue/ALP-99 with priority id=2, got key=%q fields=%#v", updatedKey, updatedFields)
 	}
 }
+
+func TestEpicDisplayOnBoardSearchAndEditableInDrawer(t *testing.T) {
+	var updatedFields map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case r.URL.Path == "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case r.URL.Path == "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			fmt.Fprint(w, `{"total":1,"issues":[
+				{"key":"ALP-1","fields":{"summary":"Checkout button","status":{"id":"1","name":"To Do"},"project":{"id":"100"},"epic":{"key":"ALP-10","name":"Checkout Redesign"}}}
+			]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/filter/my":
+			fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/search/jql":
+			var req struct {
+				JQL string `json:"jql"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if strings.Contains(req.JQL, "issuetype = Epic") {
+				fmt.Fprint(w, `{"isLast":true,"issues":[
+					{"key":"ALP-10","fields":{"summary":"Checkout Redesign"}},
+					{"key":"ALP-20","fields":{"summary":"Payments V2"}}
+				]}`)
+				return
+			}
+			fmt.Fprint(w, `{"isLast":true,"issues":[
+				{"key":"ALP-1","fields":{"summary":"Checkout button","status":{"name":"To Do"},"project":{"id":"100"},"parent":{"key":"ALP-10","fields":{"summary":"Checkout Redesign"}}}}
+			]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" && r.Method == http.MethodGet:
+			fmt.Fprint(w, `{"key":"ALP-1","fields":{"summary":"Checkout button","status":{"name":"To Do"},"project":{"id":"100"},"parent":{"key":"ALP-10","fields":{"summary":"Checkout Redesign"}}}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/editmeta":
+			fmt.Fprint(w, `{"fields":{
+				"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}},
+				"parent":{"name":"Parent","schema":{"type":"issuelink","system":"parent"}}
+			}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/transitions":
+			fmt.Fprint(w, `{"transitions":[]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" && r.Method == http.MethodPut:
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			updatedFields, _ = payload["fields"].(map[string]any)
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// 1. Sprint board card displays Epic
+	boardBody := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(boardBody, "ALP-10 Checkout Redesign") {
+		t.Fatalf("expected Sprint board card to display Epic, got:\n%s", boardBody)
+	}
+
+	// 2. Search results table displays Epic column
+	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"status = \"To Do\""}}, sess)
+	searchBody := readBody(t, visit(t, app, "/search", sess))
+	if !strings.Contains(searchBody, `<th>Epic</th>`) || !strings.Contains(searchBody, `data-col="epic">ALP-10 Checkout Redesign<`) {
+		t.Fatalf("expected search table to display Epic column and value, got:\n%s", searchBody)
+	}
+
+	// 3. Issue drawer shows Epic metadata and editable Epic select with project Epics
+	req := httptest.NewRequest(http.MethodGet, "/issues/ALP-1", nil)
+	req.Header.Set(drawerHeader, "1")
+	req.AddCookie(sess)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawerHTML := readBody(t, resp)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(drawerHTML, `name="epic"`) || !strings.Contains(drawerHTML, "ALP-20 Payments V2") {
+		t.Fatalf("expected drawer to render editable Epic select with project epics, got %d:\n%s", resp.StatusCode, drawerHTML)
+	}
+
+	// 4. Editing Epic in drawer sends parent={key: ALP-20} and updates search row in place
+	editResp := postForm(t, app, "/issues/ALP-1/edit", url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+		"summary":    {"Checkout button"},
+		"epic":       {"ALP-20"},
+	}, sess)
+	editBody := readBody(t, editResp)
+	if editResp.StatusCode != 200 || !strings.Contains(editBody, `data-col="epic">ALP-20 Payments V2<`) {
+		t.Fatalf("expected updated Epic in search row after drawer edit, got %d:\n%s", editResp.StatusCode, editBody)
+	}
+	parentMap, _ := updatedFields["parent"].(map[string]any)
+	if parentMap["key"] != "ALP-20" {
+		t.Fatalf("expected PUT parent={key:ALP-20}, got %#v", updatedFields)
+	}
+}

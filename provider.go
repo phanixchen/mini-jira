@@ -57,6 +57,8 @@ type boardCard struct {
 	Status   string
 	StatusID string
 	Assignee string
+	EpicKey  string
+	Epic     string
 	Points   string
 	URL      string
 }
@@ -82,6 +84,8 @@ type searchRow struct {
 	Summary  string
 	Status   string
 	Assignee string
+	EpicKey  string
+	Epic     string
 	Sprint   string
 	URL      string
 }
@@ -94,12 +98,31 @@ type searchPage struct {
 
 var errCrossProjectIssue = errors.New("issue outside current project")
 
+type epicOption struct {
+	Key     string
+	Summary string
+}
+
+func formatEpicLabel(key, summary string) string {
+	key = strings.TrimSpace(key)
+	summary = strings.TrimSpace(summary)
+	if key != "" && summary != "" {
+		return key + " " + summary
+	}
+	if summary != "" {
+		return summary
+	}
+	return key
+}
+
 type issueDetail struct {
 	Key           string
 	Summary       string
 	Status        string
 	Assignee      string
 	AssigneeID    string
+	EpicKey       string
+	Epic          string
 	Priority      string
 	PriorityID    string
 	Points        string
@@ -439,12 +462,15 @@ func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQu
 			if num, ok := issue.Fields[pointsField].(float64); ok {
 				points = strconv.FormatFloat(num, 'f', -1, 64)
 			}
+			epicKey, epicLabel := extractEpic(issue.Fields, "")
 			cards = append(cards, boardCard{
 				Key:      issue.Key,
 				Summary:  summary,
 				Status:   status,
 				StatusID: statusID,
 				Assignee: assignee,
+				EpicKey:  epicKey,
+				Epic:     epicLabel,
 				Points:   points,
 				URL:      jiraURL(q.siteURL, "/browse/"+url.PathEscape(issue.Key)),
 			})
@@ -835,7 +861,38 @@ func (p provider) filterByID(ctx context.Context, token, siteID, filterID string
 	return f, nil
 }
 
-func (p provider) sprintFieldID(ctx context.Context, token, siteID string) string {
+func extractEpic(fields map[string]any, epicLinkField string) (string, string) {
+	if m, ok := fields["epic"].(map[string]any); ok {
+		key, _ := m["key"].(string)
+		name, _ := m["name"].(string)
+		if name == "" {
+			name, _ = m["summary"].(string)
+		}
+		if key != "" || name != "" {
+			return key, formatEpicLabel(key, name)
+		}
+	}
+	if p, ok := fields["parent"].(map[string]any); ok {
+		key, _ := p["key"].(string)
+		var summary string
+		if pf, ok := p["fields"].(map[string]any); ok {
+			summary, _ = pf["summary"].(string)
+		}
+		if key != "" || summary != "" {
+			return key, formatEpicLabel(key, summary)
+		}
+	}
+	if epicLinkField != "" {
+		if key, ok := fields[epicLinkField].(string); ok && strings.TrimSpace(key) != "" {
+			key = strings.TrimSpace(key)
+			return key, key
+		}
+	}
+	return "", ""
+}
+
+func (p provider) agileFieldIDs(ctx context.Context, token, siteID string) (sprintField, epicLinkField string) {
+	sprintField = "customfield_10020"
 	var fields []struct {
 		ID     string `json:"id"`
 		Schema struct {
@@ -844,20 +901,56 @@ func (p provider) sprintFieldID(ctx context.Context, token, siteID string) strin
 	}
 	if err := p.getJiraJSON(ctx, token, siteID, "/rest/api/3/field", &fields); err == nil {
 		for _, f := range fields {
-			if f.ID != "" && f.Schema.Custom == "com.pyxis.greenhopper.jira:gh-sprint" {
-				return f.ID
+			if f.ID == "" {
+				continue
+			}
+			switch f.Schema.Custom {
+			case "com.pyxis.greenhopper.jira:gh-sprint":
+				sprintField = f.ID
+			case "com.pyxis.greenhopper.jira:gh-epic-link":
+				epicLinkField = f.ID
 			}
 		}
 	}
-	return "customfield_10020"
+	return sprintField, epicLinkField
+}
+
+func (p provider) projectEpics(ctx context.Context, token, siteID, projectID string) ([]epicOption, error) {
+	body := map[string]any{
+		"jql":        fmt.Sprintf("project = %s AND issuetype = Epic ORDER BY updated DESC", projectID),
+		"maxResults": 100,
+		"fields":     []string{"summary"},
+	}
+	var res struct {
+		Issues []struct {
+			Key    string         `json:"key"`
+			Fields map[string]any `json:"fields"`
+		} `json:"issues"`
+	}
+	if err := p.postJiraJSON(ctx, token, siteID, "/rest/api/3/search/jql", body, &res); err != nil {
+		return nil, err
+	}
+	out := make([]epicOption, 0, len(res.Issues))
+	for _, issue := range res.Issues {
+		if issue.Key == "" {
+			continue
+		}
+		summary, _ := issue.Fields["summary"].(string)
+		out = append(out, epicOption{Key: issue.Key, Summary: summary})
+	}
+	return out, nil
 }
 
 func (p provider) searchIssues(ctx context.Context, token string, req searchRequest) (searchPage, error) {
-	sprintField := p.sprintFieldID(ctx, token, req.siteID)
+	sprintField, epicLinkField := p.agileFieldIDs(ctx, token, req.siteID)
+	reqFields := []string{"summary", "status", "assignee", "project", "parent", sprintField}
+	if epicLinkField != "" {
+		reqFields = append(reqFields, epicLinkField)
+	}
 	body := map[string]any{
 		"jql":        scopeJQLToProject(req.projectID, req.rawJQL),
 		"maxResults": searchBatchSize,
-		"fields":     []string{"summary", "status", "assignee", "project", sprintField},
+		"fields":     reqFields,
 	}
 	if req.nextPageToken != "" {
 		body["nextPageToken"] = req.nextPageToken
@@ -881,7 +974,7 @@ func (p provider) searchIssues(ctx context.Context, token string, req searchRequ
 		if id := nestedString(issue.Fields, "project", "id"); id != "" && id != req.projectID {
 			continue
 		}
-		rows = append(rows, extractSearchRow(issue.Fields, issue.Key, req.siteURL, sprintField))
+		rows = append(rows, extractSearchRow(issue.Fields, issue.Key, req.siteURL, sprintField, epicLinkField))
 	}
 	isLast := res.NextPageToken == ""
 	if res.IsLast != nil {
@@ -986,7 +1079,7 @@ func extractADFText(raw any) (string, bool) {
 	return strings.TrimSpace(strings.Join(lines, "\n")), rich
 }
 
-func extractSearchRow(fields map[string]any, key, siteURL, sprintField string) searchRow {
+func extractSearchRow(fields map[string]any, key, siteURL, sprintField, epicLinkField string) searchRow {
 	summary, _ := fields["summary"].(string)
 	status := nestedString(fields, "status", "name")
 	if status == "" {
@@ -996,11 +1089,14 @@ func extractSearchRow(fields map[string]any, key, siteURL, sprintField string) s
 	if assignee == "" {
 		assignee = "未指派"
 	}
+	epicKey, epicLabel := extractEpic(fields, epicLinkField)
 	return searchRow{
 		Key:      key,
 		Summary:  summary,
 		Status:   status,
 		Assignee: assignee,
+		EpicKey:  epicKey,
+		Epic:     epicLabel,
 		Sprint:   extractSprintName(fields[sprintField]),
 		URL:      jiraURL(siteURL, "/browse/"+url.PathEscape(key)),
 	}
@@ -1022,8 +1118,8 @@ func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQu
 	if key == "" {
 		key = q.issueKey
 	}
-	sprintField := p.sprintFieldID(ctx, token, q.siteID)
-	base := extractSearchRow(res.Fields, key, q.siteURL, sprintField)
+	sprintField, epicLinkField := p.agileFieldIDs(ctx, token, q.siteID)
+	base := extractSearchRow(res.Fields, key, q.siteURL, sprintField, epicLinkField)
 	priority := nestedString(res.Fields, "priority", "name")
 	if priority == "" {
 		priority = "未設定"
@@ -1043,6 +1139,8 @@ func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQu
 		Status:        base.Status,
 		Assignee:      base.Assignee,
 		AssigneeID:    nestedString(res.Fields, "assignee", "accountId"),
+		EpicKey:       base.EpicKey,
+		Epic:          base.Epic,
 		Priority:      priority,
 		PriorityID:    nestedString(res.Fields, "priority", "id"),
 		Points:        points,

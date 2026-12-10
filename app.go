@@ -67,25 +67,28 @@ type scope struct {
 }
 
 type drawerView struct {
-	SiteID             string
-	ProjectID          string
-	Issue              *issueDetail
-	CanEdit            bool
-	EditSummary        bool
-	EditDescription    bool
-	EditAssignee       bool
-	EditPriority       bool
-	EditStoryPoints    bool
-	StoryPointsFieldID string
+	SiteID                 string
+	ProjectID              string
+	Issue                  *issueDetail
+	CanEdit                bool
+	EditSummary            bool
+	EditDescription        bool
+	EditAssignee           bool
+	EditEpic               bool
+	EditPriority           bool
+	EditStoryPoints        bool
+	EpicFieldID            string
+	StoryPointsFieldID     string
 	Priorities             []fieldOption
 	Assignees              []assignableUser
+	Epics                  []epicOption
 	Transitions            []issueTransition
 	TargetSprint           *sprint
 	ScheduleDisabledReason string
 	Input                  issueInput
-	Dirty              bool
-	SavedMessage       string
-	Error              string
+	Dirty                  bool
+	SavedMessage           string
+	Error                  string
 }
 
 type pendingSwitch struct {
@@ -231,6 +234,7 @@ type issueInput struct {
 	Summary     string
 	Description string
 	Assignee    string
+	Epic        string
 	Priority    string
 	StoryPoints string
 }
@@ -590,6 +594,7 @@ func issueInputFromDetail(d *issueDetail) issueInput {
 		Summary:     d.Summary,
 		Description: d.Description,
 		Assignee:    d.AssigneeID,
+		Epic:        d.EpicKey,
 		Priority:    d.PriorityID,
 		StoryPoints: d.Points,
 	}
@@ -679,6 +684,14 @@ func populateDrawerActions(ctx context.Context, p provider, entry session, curSi
 			}
 		case id == "assignee" || f.Schema.System == "assignee":
 			dv.EditAssignee = true
+		case id == "parent" || f.Schema.System == "parent":
+			dv.EditEpic = true
+			dv.EpicFieldID = "parent"
+		case f.Schema.Custom == "com.pyxis.greenhopper.jira:gh-epic-link":
+			if dv.EpicFieldID == "" {
+				dv.EditEpic = true
+				dv.EpicFieldID = id
+			}
 		case id == "priority" || f.Schema.System == "priority":
 			dv.EditPriority = true
 			dv.Priorities = f.options()
@@ -686,6 +699,26 @@ func populateDrawerActions(ctx context.Context, p provider, entry session, curSi
 			dv.EditStoryPoints = true
 			dv.StoryPointsFieldID = id
 		}
+	}
+	if dv.EditEpic {
+		epics, err := p.projectEpics(ctx, entry.token, curSite.ID, curProj.ID)
+		if err != nil {
+			epics = nil
+		}
+		if dv.Issue.EpicKey != "" {
+			found := false
+			for _, ep := range epics {
+				if ep.Key == dv.Issue.EpicKey {
+					found = true
+					break
+				}
+			}
+			if !found {
+				summary := strings.TrimSpace(strings.TrimPrefix(dv.Issue.Epic, dv.Issue.EpicKey))
+				epics = append([]epicOption{{Key: dv.Issue.EpicKey, Summary: summary}}, epics...)
+			}
+		}
+		dv.Epics = epics
 	}
 	if dv.EditAssignee {
 		if curProj.Key == "" {
@@ -708,7 +741,7 @@ func populateDrawerActions(ctx context.Context, p provider, entry session, curSi
 			dv.Assignees = users
 		}
 	}
-	dv.CanEdit = dv.EditSummary || dv.EditDescription || dv.EditAssignee || dv.EditPriority || dv.EditStoryPoints
+	dv.CanEdit = dv.EditSummary || dv.EditDescription || dv.EditAssignee || dv.EditEpic || dv.EditPriority || dv.EditStoryPoints
 }
 
 func updateSearchRowInPlace(rows []searchRow, detail *issueDetail) []searchRow {
@@ -721,6 +754,8 @@ func updateSearchRowInPlace(rows []searchRow, detail *issueDetail) []searchRow {
 			updated[i].Summary = detail.Summary
 			updated[i].Status = detail.Status
 			updated[i].Assignee = detail.Assignee
+			updated[i].EpicKey = detail.EpicKey
+			updated[i].Epic = detail.Epic
 			updated[i].Sprint = detail.Sprint
 			break
 		}
@@ -1378,6 +1413,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 				Summary:     c.FormValue("summary"),
 				Description: strings.ReplaceAll(c.FormValue("description"), "\r\n", "\n"),
 				Assignee:    c.FormValue("assignee"),
+				Epic:        c.FormValue("epic"),
 				Priority:    c.FormValue("priority"),
 				StoryPoints: c.FormValue("story_points"),
 			}
@@ -1429,6 +1465,30 @@ func newApp(p provider, dataDir string) *fiber.App {
 						for _, u := range dv.Assignees {
 							if u.AccountID == asg {
 								nextIssue.Assignee = u.DisplayName
+								break
+							}
+						}
+					}
+				}
+			}
+			if dv.EditEpic {
+				epicKey := strings.TrimSpace(submitted.Epic)
+				if epicKey != dv.Issue.EpicKey {
+					if epicKey == "" {
+						changed[dv.EpicFieldID] = nil
+						nextIssue.EpicKey = ""
+						nextIssue.Epic = ""
+					} else {
+						if dv.EpicFieldID == "parent" {
+							changed["parent"] = map[string]string{"key": epicKey}
+						} else {
+							changed[dv.EpicFieldID] = epicKey
+						}
+						nextIssue.EpicKey = epicKey
+						nextIssue.Epic = epicKey
+						for _, ep := range dv.Epics {
+							if ep.Key == epicKey {
+								nextIssue.Epic = formatEpicLabel(ep.Key, ep.Summary)
 								break
 							}
 						}
@@ -1833,6 +1893,9 @@ func newApp(p provider, dataDir string) *fiber.App {
 		}
 		if args.Has("draft_assignee") {
 			copyDV.Input.Assignee = c.FormValue("draft_assignee")
+		}
+		if args.Has("draft_epic") {
+			copyDV.Input.Epic = c.FormValue("draft_epic")
 		}
 		if args.Has("draft_priority") {
 			copyDV.Input.Priority = c.FormValue("draft_priority")

@@ -1,4 +1,4 @@
-<div class="drawer-inner" role="region" aria-label="Issue 詳情側欄"{{if .Issue}} data-issue-key="{{.Issue.Key}}" data-issue-summary="{{.Issue.Summary}}" data-issue-status="{{.Issue.Status}}" data-issue-assignee="{{.Issue.Assignee}}" data-issue-sprint="{{.Issue.Sprint}}"{{end}}{{if .Dirty}} data-dirty="1"{{end}}>
+<div class="drawer-inner" role="region" aria-label="Issue 詳情側欄"{{if .Issue}} data-issue-key="{{.Issue.Key}}" data-issue-summary="{{.Issue.Summary}}" data-issue-epic="{{.Issue.Epic}}" data-issue-status="{{.Issue.Status}}" data-issue-assignee="{{.Issue.Assignee}}" data-issue-sprint="{{.Issue.Sprint}}"{{end}}{{if .Dirty}} data-dirty="1"{{end}}>
   <div class="drawer-header">
     <div class="drawer-key">
       {{if .Issue}}
@@ -21,6 +21,7 @@
   <h3 class="drawer-title">{{.Issue.Summary}}</h3>
   <dl class="drawer-meta">
     <dt>狀態</dt><dd>{{.Issue.Status}}</dd>
+    <dt>Epic</dt><dd>{{if .Issue.Epic}}{{.Issue.Epic}}{{else}}無{{end}}</dd>
     <dt>負責人</dt><dd>{{.Issue.Assignee}}</dd>
     <dt>優先級</dt><dd>{{.Issue.Priority}}</dd>
     {{if .Issue.Points}}<dt>點數</dt><dd>{{.Issue.Points}}</dd>{{end}}
@@ -86,6 +87,16 @@
           <option value="">未指派</option>
           {{range .Assignees}}
           <option value="{{.AccountID}}"{{if eq $.Input.Assignee .AccountID}} selected{{end}}>{{.DisplayName}}</option>
+          {{end}}
+        </select>
+      </label>
+      {{end}}
+      {{if .EditEpic}}
+      <label>Epic
+        <select name="epic">
+          <option value="">無 Epic</option>
+          {{range .Epics}}
+          <option value="{{.Key}}"{{if eq $.Input.Epic .Key}} selected{{end}}>{{.Key}}{{if .Summary}} {{.Summary}}{{end}}</option>
           {{end}}
         </select>
       </label>

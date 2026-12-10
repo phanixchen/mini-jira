@@ -447,18 +447,27 @@
     .board-columns {
       display: flex;
       flex-wrap: nowrap; overflow-x: auto;
+      overflow-y: hidden;
       gap: 0.85rem;
-      align-items: flex-start;
-      padding-bottom: 0.75rem;
+      align-items: stretch;
+      height: calc(100vh - 14.5rem);
+      min-height: 22rem;
+      padding-bottom: 0.5rem;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong) transparent;
     }
     .board-column {
       flex: 0 0 17.5rem;
       min-width: 17.5rem;
+      max-height: 100%;
+      display: flex;
+      flex-direction: column;
       background: var(--surface-subtle);
       border-radius: var(--radius-md);
       padding: 0.75rem;
     }
     .board-column h3 {
+      flex: 0 0 auto;
       margin: 0 0 0.6rem;
       padding: 0 0.15rem;
       font-size: var(--text-sm);
@@ -467,6 +476,17 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+    }
+    .board-column-cards {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      padding-right: 0.15rem;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong) transparent;
+    }
+    .board-column-cards .board-card:first-child {
+      margin-top: 0;
     }
     .board-column-count {
       font-variant-numeric: tabular-nums;
@@ -492,6 +512,16 @@
       font-weight: 600;
       font-variant-numeric: tabular-nums;
       margin-bottom: 0.2rem;
+    }
+    .board-card-epic {
+      font-size: var(--text-sm);
+      color: var(--accent);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 0.25rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .board-card-summary {
       font-size: var(--text-body);
@@ -836,7 +866,9 @@
         padding-right: 1rem;
       }
       .header-left { gap: 0.75rem; }
+      .board-columns { height: auto; min-height: 0; align-items: flex-start; }
       .board-column { flex: 0 0 16rem; min-width: 16rem; }
+      .board-column-cards { overflow-y: visible; }
       .shortcut-edit-form { margin-left: 0; }
     }
 
@@ -1008,13 +1040,16 @@
         {{range .Board.Columns}}
         <div class="board-column">
           <h3><span>{{.Status}}</span><span class="board-column-count" data-column-count>{{len .Cards}}</span></h3>
-          {{range .Cards}}
-          <article class="board-card" data-assignee="{{.Assignee}}">
-            <div class="board-card-key">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Key}}</a>{{else}}<strong>{{.Key}}</strong>{{end}}</div>
-            <div class="board-card-summary">{{.Summary}}</div>
-            <div class="board-card-meta"><span>負責人：{{.Assignee}}</span>{{if .Points}}<span>點數：{{.Points}}</span>{{end}}</div>
-          </article>
-          {{end}}
+          <div class="board-column-cards">
+            {{range .Cards}}
+            <article class="board-card" data-assignee="{{.Assignee}}">
+              <div class="board-card-key">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Key}}</a>{{else}}<strong>{{.Key}}</strong>{{end}}</div>
+              {{if .Epic}}<div class="board-card-epic" title="{{.Epic}}">{{.Epic}}</div>{{end}}
+              <div class="board-card-summary">{{.Summary}}</div>
+              <div class="board-card-meta"><span>負責人：{{.Assignee}}</span>{{if .Points}}<span>點數：{{.Points}}</span>{{end}}</div>
+            </article>
+            {{end}}
+          </div>
         </div>
         {{end}}
       </div>
@@ -1140,13 +1175,14 @@
         <div class="table-wrap">
           <table class="search-table">
             <thead>
-              <tr><th>Key</th><th>標題</th><th>狀態</th><th>負責人</th><th>Sprint</th><th>操作</th></tr>
+              <tr><th>Key</th><th>標題</th><th>Epic</th><th>狀態</th><th>負責人</th><th>Sprint</th><th>操作</th></tr>
             </thead>
             <tbody>
               {{range .Search.Rows}}
               <tr data-row-key="{{.Key}}">
                 <td>{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Key}}</a>{{else}}{{.Key}}{{end}}</td>
                 <td data-col="summary">{{.Summary}}</td>
+                <td data-col="epic">{{if .Epic}}{{.Epic}}{{else}}無{{end}}</td>
                 <td data-col="status">{{.Status}}</td>
                 <td data-col="assignee">{{.Assignee}}</td>
                 <td data-col="sprint">{{.Sprint}}</td>
@@ -1316,10 +1352,12 @@
                   var row = document.querySelector('tr[data-row-key="' + CSS.escape(inner.dataset.issueKey) + '"]');
                   if (row) {
                     var sum = row.querySelector('[data-col="summary"]');
+                    var ep = row.querySelector('[data-col="epic"]');
                     var st = row.querySelector('[data-col="status"]');
                     var asg = row.querySelector('[data-col="assignee"]');
                     var sp = row.querySelector('[data-col="sprint"]');
                     if (sum) sum.textContent = inner.dataset.issueSummary || "";
+                    if (ep) ep.textContent = inner.dataset.issueEpic || "無";
                     if (st) st.textContent = inner.dataset.issueStatus || "";
                     if (asg) asg.textContent = inner.dataset.issueAssignee || "";
                     if (sp) sp.textContent = inner.dataset.issueSprint || "";
@@ -1355,7 +1393,7 @@
           e.target.appendChild(inp);
         };
         addHidden("dirty", "1");
-        ["summary", "description", "assignee", "priority", "story_points"].forEach(function (k) {
+        ["summary", "description", "assignee", "epic", "priority", "story_points"].forEach(function (k) {
           var el = editForm.elements[k];
           if (el) addHidden("draft_" + k, el.value);
         });
