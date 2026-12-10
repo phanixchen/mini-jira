@@ -1296,50 +1296,41 @@
         <form method="post" action="/scope/site">
           <input type="hidden" name="return_to" value="{{.ActiveTab}}">
           <label>站台
-            <select name="site_id">
-              <option value="">選擇站台</option>
+            <select name="site_id" data-auto-submit>
+              <option value="">{{if .CurrentSite}}選擇站台{{else}}尚未選擇站台{{end}}</option>
               {{range .Sites}}
               <option value="{{.ID}}"{{if and $.CurrentSite (eq $.CurrentSite.ID .ID)}} selected{{end}}>{{.Name}}</option>
               {{end}}
             </select>
           </label>
-          <button type="submit">切換站台</button>
         </form>
         {{if .CurrentSite}}
         <form method="post" action="/scope/project">
           <input type="hidden" name="return_to" value="{{.ActiveTab}}">
           <label>專案
-            <select name="project_id">
-              <option value="">選擇專案</option>
+            <select name="project_id" data-auto-submit>
+              <option value="">{{if .CurrentProject}}選擇專案{{else}}尚未選擇專案{{end}}</option>
               {{range .Projects}}
               <option value="{{.ID}}"{{if and $.CurrentProject (eq $.CurrentProject.ID .ID)}} selected{{end}}>{{.Name}} ({{.Key}})</option>
               {{end}}
             </select>
           </label>
-          <button type="submit">切換專案</button>
         </form>
         {{end}}
         {{if .CurrentProject}}
         <form method="post" action="/scope/board">
           <input type="hidden" name="return_to" value="{{.ActiveTab}}">
           <label>Scrum Board
-            <select name="board_id">
-              <option value="">選擇 Board</option>
+            <select name="board_id" data-auto-submit>
+              <option value="">{{if .CurrentBoard}}選擇 Board{{else}}尚未選擇 Board{{end}}</option>
               {{range .Boards}}
               <option value="{{.ID}}"{{if and $.CurrentBoard (eq $.CurrentBoard.ID .ID)}} selected{{end}}>{{.Name}}</option>
               {{end}}
             </select>
           </label>
-          <button type="submit">切換 Board</button>
         </form>
         {{end}}
       </nav>
-      <p class="scope-summary">
-        目前範圍：
-        <strong>{{if .CurrentSite}}{{.CurrentSite.Name}}{{else}}尚未選擇站台{{end}}</strong> /
-        <strong>{{if .CurrentProject}}{{.CurrentProject.Name}}{{else}}尚未選擇專案{{end}}</strong> /
-        <strong>{{if .CurrentBoard}}{{.CurrentBoard.Name}}{{else}}尚未選擇 Board{{end}}</strong>
-      </p>
     </div>
   </div>
   {{end}}
@@ -1681,6 +1672,17 @@
 
   <script>
     (function () {
+      document.addEventListener("change", function (e) {
+        var sel = e.target.closest("select[data-auto-submit]");
+        if (!sel || !sel.value) return;
+        var form = sel.form;
+        if (!form) return;
+        if (typeof form.requestSubmit === "function") {
+          form.requestSubmit();
+        } else {
+          form.submit();
+        }
+      });
       var filterDetails = document.getElementById("board-assignee-filter");
       if (filterDetails) {
         var summaryEl = document.getElementById("board-assignee-summary");
