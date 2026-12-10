@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -254,6 +255,7 @@ type boardView struct {
 	Sprints   []sprint
 	SprintID  int
 	Columns   []boardColumn
+	Assignees []string
 	Error     string
 	Loaded    bool
 }
@@ -290,8 +292,58 @@ func groupCardsByStatus(cards []boardCard) []boardColumn {
 	return cols
 }
 
+func uniqueCardAssignees(cards []boardCard) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, card := range cards {
+		name := card.Assignee
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; !ok {
+			seen[name] = struct{}{}
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func groupCardsByColumns(cards []boardCard, colConfigs []boardColumnConfig) []boardColumn {
+	if len(colConfigs) == 0 {
+		return groupCardsByStatus(cards)
+	}
+	cols := make([]boardColumn, 0, len(colConfigs))
+	byStatusID := make(map[string]int)
+	byName := make(map[string]int)
+	for _, cfg := range colConfigs {
+		idx := len(cols)
+		cols = append(cols, boardColumn{Status: cfg.Name})
+		byName[strings.ToLower(cfg.Name)] = idx
+		for _, sid := range cfg.StatusIDs {
+			byStatusID[sid] = idx
+		}
+	}
+	for _, card := range cards {
+		if card.StatusID != "" {
+			if idx, ok := byStatusID[card.StatusID]; ok {
+				cols[idx].Cards = append(cols[idx].Cards, card)
+				continue
+			}
+		}
+		if idx, ok := byName[strings.ToLower(card.Status)]; ok {
+			cols[idx].Cards = append(cols[idx].Cards, card)
+			continue
+		}
+		idx := len(cols)
+		cols = append(cols, boardColumn{Status: card.Status, Cards: []boardCard{card}})
+		byName[strings.ToLower(card.Status)] = idx
+	}
+	return cols
+}
+
 func fetchSprintCards(ctx context.Context, p provider, token string, curSite *site, curProj *project, curBoard *board, bv *boardView, sprintID int) error {
-	cards, err := p.sprintBoardCards(ctx, token, sprintQuery{
+	cards, colConfigs, err := p.sprintBoardCards(ctx, token, sprintQuery{
 		siteID:    curSite.ID,
 		siteURL:   curSite.URL,
 		projectID: curProj.ID,
@@ -302,7 +354,8 @@ func fetchSprintCards(ctx context.Context, p provider, token string, curSite *si
 		return err
 	}
 	bv.SprintID = sprintID
-	bv.Columns = groupCardsByStatus(cards)
+	bv.Columns = groupCardsByColumns(cards, colConfigs)
+	bv.Assignees = uniqueCardAssignees(cards)
 	bv.Error = ""
 	bv.Loaded = true
 	return nil
@@ -338,6 +391,7 @@ func loadBoard(ctx context.Context, p provider, entry session, preferredSprintID
 		return bv, nil
 	}
 	if err := fetchSprintCards(ctx, p, entry.token, curSite, curProj, curBoard, &bv, targetSprintID); err != nil {
+		log.Printf("sprintBoardCards failed (site=%s project=%s board=%d sprint=%d): %v", curSite.ID, curProj.ID, curBoard.ID, targetSprintID, err)
 		bv.Error = "無法取得看板卡片資料。"
 		return bv, err
 	}

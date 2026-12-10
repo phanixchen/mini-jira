@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mini Jira</title>
   <style>
-    body { margin: 2rem auto; padding: 0 1rem; max-width: 56rem; font: 1rem/1.6 system-ui, sans-serif; color: #202e38; }
+    body { margin: 2rem auto; padding: 0 1.25rem; max-width: 96vw; font: 1rem/1.6 system-ui, sans-serif; color: #202e38; }
     a { color: #174e81; }
     .scope-bar { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 1.5rem; }
     .scope-bar form { display: flex; gap: 0.5rem; align-items: end; }
@@ -21,8 +21,16 @@
     .sprint-board { padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 1.5rem; }
     .board-header { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; margin-bottom: 1rem; }
     .header-actions { display: flex; gap: 0.75rem; align-items: center; }
-    .board-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; }
-    .board-column { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: 0.75rem; }
+    .board-columns { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 0.75rem; align-items: flex-start; padding-bottom: 0.5rem; }
+    .board-column { flex: 0 0 16rem; min-width: 16rem; background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: 0.75rem; }
+    .board-column h3 { margin: 0 0 0.5rem; font-size: 0.95rem; display: flex; justify-content: space-between; align-items: center; }
+    .board-column-count { font-size: 0.8rem; font-weight: 400; color: #57606a; }
+    .assignee-filter { position: relative; display: inline-block; }
+    .assignee-filter summary { list-style: none; cursor: pointer; padding: 0.3rem 0.65rem; border: 1px solid #d0d7de; border-radius: 4px; background: #fff; font-size: 0.875rem; user-select: none; }
+    .assignee-filter summary::-webkit-details-marker { display: none; }
+    .assignee-filter-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 13rem; max-height: 18rem; overflow-y: auto; background: #fff; border: 1px solid #d0d7de; border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.12); padding: 0.5rem 0.75rem; display: flex; flex-direction: column; gap: 0.35rem; }
+    .assignee-filter-menu label { display: flex; flex-direction: row; align-items: center; gap: 0.45rem; font-size: 0.875rem; font-weight: 400; cursor: pointer; }
+    .assignee-filter-actions { border-top: 1px solid #d0d7de; padding-top: 0.4rem; margin-top: 0.2rem; display: flex; justify-content: flex-end; }
     .board-card { background: #fff; border: 1px solid #d0d7de; border-radius: 4px; padding: 0.5rem 0.75rem; margin-top: 0.5rem; }
     .board-card-meta { font-size: 0.85rem; color: #57606a; margin-top: 0.25rem; }
     .issue-search { padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 1.5rem; }
@@ -113,6 +121,19 @@
       <div class="board-header">
         <h2>Sprint 看板{{if .CurrentSprint}} — {{.CurrentSprint.Name}}{{end}}</h2>
         <div class="header-actions">
+          {{if and .CurrentSprint .Board.Assignees}}
+          <details class="assignee-filter" id="board-assignee-filter">
+            <summary id="board-assignee-summary">篩選負責人（全部）▾</summary>
+            <div class="assignee-filter-menu" role="group" aria-label="依負責人篩選看板卡片">
+              {{range .Board.Assignees}}
+              <label><input type="checkbox" value="{{.}}" data-board-assignee-option> {{.}}</label>
+              {{end}}
+              <div class="assignee-filter-actions">
+                <button type="button" id="board-assignee-clear">清除篩選</button>
+              </div>
+            </div>
+          </details>
+          {{end}}
           <a href="/?create_from=board#create-issue">從看板開票</a>
           <form method="post" action="/board/reload">
             <button type="submit">重新載入看板</button>
@@ -146,9 +167,9 @@
       <div class="board-columns">
         {{range .Board.Columns}}
         <div class="board-column">
-          <h3>{{.Status}}</h3>
+          <h3><span>{{.Status}}</span><span class="board-column-count" data-column-count>{{len .Cards}}</span></h3>
           {{range .Cards}}
-          <article class="board-card">
+          <article class="board-card" data-assignee="{{.Assignee}}">
             <div>{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Key}}</a>{{else}}<strong>{{.Key}}</strong>{{end}} {{.Summary}}</div>
             <div class="board-card-meta">負責人：{{.Assignee}}{{if .Points}}｜點數：{{.Points}}{{end}}</div>
           </article>
@@ -392,6 +413,42 @@
   <aside id="issue-drawer" class="issue-drawer">{{if .Drawer}}{{template "issue_drawer" .Drawer}}{{end}}</aside>
   <script>
     (function () {
+      var filterDetails = document.getElementById("board-assignee-filter");
+      if (filterDetails) {
+        var summaryEl = document.getElementById("board-assignee-summary");
+        var clearBtn = document.getElementById("board-assignee-clear");
+        var applyAssigneeFilter = function () {
+          var selected = [];
+          filterDetails.querySelectorAll("input[data-board-assignee-option]:checked").forEach(function (cb) {
+            selected.push(cb.value);
+          });
+          if (summaryEl) {
+            summaryEl.textContent = selected.length === 0 ? "篩選負責人（全部）▾" : "篩選負責人（已選 " + selected.length + " 人）▾";
+          }
+          document.querySelectorAll(".sprint-board .board-column").forEach(function (col) {
+            var visible = 0;
+            col.querySelectorAll(".board-card").forEach(function (card) {
+              var show = selected.length === 0 || selected.indexOf(card.dataset.assignee || "") !== -1;
+              card.style.display = show ? "" : "none";
+              if (show) visible++;
+            });
+            var cnt = col.querySelector("[data-column-count]");
+            if (cnt) cnt.textContent = String(visible);
+          });
+        };
+        filterDetails.addEventListener("change", applyAssigneeFilter);
+        if (clearBtn) {
+          clearBtn.addEventListener("click", function () {
+            filterDetails.querySelectorAll("input[data-board-assignee-option]").forEach(function (cb) { cb.checked = false; });
+            applyAssigneeFilter();
+          });
+        }
+        document.addEventListener("click", function (e) {
+          if (filterDetails.open && !filterDetails.contains(e.target)) {
+            filterDetails.open = false;
+          }
+        });
+      }
       var drawer = document.getElementById("issue-drawer");
       if (!drawer || !window.fetch) return;
       var dirty = !!drawer.querySelector('[data-dirty="1"]');

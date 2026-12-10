@@ -257,11 +257,11 @@ func TestSelectSiteProjectAndBoardSequentially(t *testing.T) {
 		case "/ex/jira/site-a/rest/api/3/project/search":
 			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
 		case "/ex/jira/site-a/rest/agile/1.0/board":
-			if r.URL.Query().Get("projectKeyOrId") != "100" || r.URL.Query().Get("type") != "scrum" {
+			if r.URL.Query().Get("projectKeyOrId") != "100" {
 				http.Error(w, "unexpected board query", 400)
 				return
 			}
-			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"},{"id":11,"name":"Alpha Kanban","type":"kanban"}]}`)
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"},{"id":11,"name":"Alpha Kanban","type":"kanban"},{"id":12,"name":"Team Simple","type":"simple"}]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -288,8 +288,8 @@ func TestSelectSiteProjectAndBoardSequentially(t *testing.T) {
 		t.Fatalf("select project: status %d loc %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	body = readBody(t, visit(t, app, "/", sess))
-	if !strings.Contains(body, "Alpha Site") || !strings.Contains(body, "Alpha Project") || !strings.Contains(body, "Alpha Scrum") || !strings.Contains(body, "尚未選擇 Board") {
-		t.Fatalf("expected project selected without board + scrum selector, got:\n%s", body)
+	if !strings.Contains(body, "Alpha Site") || !strings.Contains(body, "Alpha Project") || !strings.Contains(body, "Alpha Scrum") || !strings.Contains(body, "Team Simple") || !strings.Contains(body, "尚未選擇 Board") {
+		t.Fatalf("expected project selected without board + scrum/simple selector, got:\n%s", body)
 	}
 	if strings.Contains(body, "Alpha Kanban") {
 		t.Fatalf("kanban board should not be offered:\n%s", body)
@@ -955,6 +955,9 @@ func TestSprintBoardZeroOneTwoActiveSprintsAndProjectFilter(t *testing.T) {
 	body = readBody(t, visit(t, app, "/", sess))
 	if !strings.Contains(body, "Sprint 51") || !strings.Contains(body, "In Progress") || !strings.Contains(body, "ALP-1") || !strings.Contains(body, "Build board") || !strings.Contains(body, "Alice") || !strings.Contains(body, "3") || !strings.Contains(body, `href="https://alpha.atlassian.net/browse/ALP-1"`) {
 		t.Fatalf("expected auto-selected Sprint 51 card with details, got:\n%s", body)
+	}
+	if !strings.Contains(body, `id="board-assignee-filter"`) || !strings.Contains(body, `value="Alice" data-board-assignee-option`) || !strings.Contains(body, `data-assignee="Alice"`) || !strings.Contains(body, `flex-wrap: nowrap; overflow-x: auto;`) {
+		t.Fatalf("expected single-row board and multi-select assignee filter with Alice, got:\n%s", body)
 	}
 	if strings.Contains(body, "OTH-9") || strings.Contains(body, "Other project card") {
 		t.Fatalf("cross-project issue must be filtered out, got:\n%s", body)
@@ -3217,5 +3220,57 @@ func TestLoadDotEnvAndPort9001(t *testing.T) {
 	}
 	if got := os.Getenv("ATLASSIAN_CLIENT_SECRET"); got != "sec-from-file" {
 		t.Fatalf("expected sec-from-file, got %q", got)
+	}
+}
+
+func TestSprintBoardFollowsJiraColumnConfigOrder(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/configuration":
+			fmt.Fprint(w, `{
+				"columnConfig":{"columns":[
+					{"name":"To Do","statuses":[{"id":"1"}]},
+					{"name":"In Progress","statuses":[{"id":"2"}]},
+					{"name":"In Review","statuses":[{"id":"3"}]},
+					{"name":"Done","statuses":[{"id":"4"}]}
+				]}
+			}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			// Issues returned out of workflow order (Done before To Do, no In Review card)
+			fmt.Fprint(w, `{"total":2,"issues":[
+				{"key":"ALP-2","fields":{"summary":"Finished","status":{"id":"4","name":"Done"},"project":{"id":"100"}}},
+				{"key":"ALP-1","fields":{"summary":"Not started","status":{"id":"1","name":"To Do"},"project":{"id":"100"}}}
+			]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	boardHTML := boardSection(t, readBody(t, visit(t, app, "/", sess)))
+	iTodo := strings.Index(boardHTML, ">To Do<")
+	iProg := strings.Index(boardHTML, ">In Progress<")
+	iRev := strings.Index(boardHTML, ">In Review<")
+	iDone := strings.Index(boardHTML, ">Done<")
+	if !(iTodo >= 0 && iTodo < iProg && iProg < iRev && iRev < iDone) {
+		t.Fatalf("expected Jira column order To Do -> In Progress -> In Review -> Done, got indices %d %d %d %d:\n%s", iTodo, iProg, iRev, iDone, boardHTML)
 	}
 }

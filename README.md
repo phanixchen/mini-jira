@@ -3,7 +3,7 @@
 在本機啟動個人工作台，以 Atlassian OAuth 登入並查看已授權的 Jira Cloud 站台。
 
 1. 安裝 Go 1.26 或更新版本。
-2. 在 [Atlassian developer console](https://developer.atlassian.com/console/myapps/) 建立 OAuth 2.0（3LO）應用，加入 User Identity API 的 `read:me` 與 Jira API 的 `read:jira-work`、`read:jira-user`、`write:jira-work`、`read:project:jira`、`read:board-scope:jira-software`、`read:sprint:jira-software`、`write:sprint:jira-software` 權限。將 Callback URL 設為 `http://localhost:9001/oauth/callback`。
+2. 在 [Atlassian developer console](https://developer.atlassian.com/console/myapps/) 建立 OAuth 2.0（3LO）應用，加入 User Identity API 的 `read:me` 與 Jira API 的 `read:jira-work`、`read:jira-user`、`write:jira-work`、`read:project:jira`、`read:issue-details:jira`、`read:jql:jira`、`read:board-scope:jira-software`、`read:board-scope.admin:jira-software`、`read:sprint:jira-software`、`write:sprint:jira-software` 權限。將 Callback URL 設為 `http://localhost:9001/oauth/callback`。
 3. 複製 `.env.example` 為 `.env`（已加入 `.gitignore`，不會被提交）並填入 `ATLASSIAN_CLIENT_ID` 與 `ATLASSIAN_CLIENT_SECRET`，接著直接執行：
 
    ~~~powershell

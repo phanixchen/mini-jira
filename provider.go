@@ -16,7 +16,7 @@ import (
 
 const jiraScope = "read:jira-work"
 const jiraWriteScope = "write:jira-work"
-const oauthScope = "read:me read:jira-work read:jira-user write:jira-work read:project:jira read:board-scope:jira-software read:sprint:jira-software write:sprint:jira-software"
+const oauthScope = "read:me read:jira-work read:jira-user write:jira-work read:project:jira read:issue-details:jira read:jql:jira read:board-scope:jira-software read:board-scope.admin:jira-software read:sprint:jira-software write:sprint:jira-software"
 const searchBatchSize = 50
 
 type provider struct {
@@ -55,9 +55,20 @@ type boardCard struct {
 	Key      string
 	Summary  string
 	Status   string
+	StatusID string
 	Assignee string
 	Points   string
 	URL      string
+}
+
+type boardColumnConfig struct {
+	Name      string
+	StatusIDs []string
+}
+
+type boardConfiguration struct {
+	EstimationFieldID string
+	Columns           []boardColumnConfig
 }
 
 type savedFilter struct {
@@ -293,8 +304,8 @@ func (p provider) boards(ctx context.Context, token, siteID, projectID string) (
 	base := strings.TrimRight(p.jiraBaseURL, "/")
 	raw, err := fetchPages[board](ctx, p, token, func(startAt int) string {
 		q := url.Values{
-			"type":           {"scrum"},
 			"projectKeyOrId": {projectID},
+			"includePrivate": {"true"},
 			"startAt":        {strconv.Itoa(startAt)},
 		}
 		return fmt.Sprintf("%s/%s/rest/agile/1.0/board?%s", base, url.PathEscape(siteID), q.Encode())
@@ -302,7 +313,9 @@ func (p provider) boards(ctx context.Context, token, siteID, projectID string) (
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(raw, func(b board) bool { return b.ID <= 0 || !strings.EqualFold(b.Type, "scrum") }), nil
+	return slices.DeleteFunc(raw, func(b board) bool {
+		return b.ID <= 0 || (!strings.EqualFold(b.Type, "scrum") && !strings.EqualFold(b.Type, "simple"))
+	}), nil
 }
 
 func (p provider) activeSprints(ctx context.Context, token, siteID string, boardID int) ([]sprint, error) {
@@ -315,13 +328,26 @@ func (p provider) activeSprints(ctx context.Context, token, siteID string, board
 		return fmt.Sprintf("%s/%s/rest/agile/1.0/board/%d/sprint?%s", base, url.PathEscape(siteID), boardID, q.Encode())
 	})
 	if err != nil {
+		var je jiraError
+		if errors.As(err, &je) && je.StatusCode == http.StatusBadRequest {
+			return nil, nil
+		}
 		return nil, err
 	}
 	return slices.DeleteFunc(raw, func(s sprint) bool { return s.ID <= 0 || !strings.EqualFold(s.State, "active") }), nil
 }
 
-func (p provider) boardEstimationField(ctx context.Context, token, siteID string, boardID int) string {
+func (p provider) boardConfig(ctx context.Context, token, siteID string, boardID int) boardConfiguration {
+	out := boardConfiguration{EstimationFieldID: "customfield_10016"}
 	var cfg struct {
+		ColumnConfig struct {
+			Columns []struct {
+				Name     string `json:"name"`
+				Statuses []struct {
+					ID string `json:"id"`
+				} `json:"statuses"`
+			} `json:"columns"`
+		} `json:"columnConfig"`
 		Estimation struct {
 			Field struct {
 				FieldID string `json:"fieldId"`
@@ -329,10 +355,29 @@ func (p provider) boardEstimationField(ctx context.Context, token, siteID string
 		} `json:"estimation"`
 	}
 	path := fmt.Sprintf("/rest/agile/1.0/board/%d/configuration", boardID)
-	if err := p.getJiraJSON(ctx, token, siteID, path, &cfg); err == nil && cfg.Estimation.Field.FieldID != "" {
-		return cfg.Estimation.Field.FieldID
+	if err := p.getJiraJSON(ctx, token, siteID, path, &cfg); err != nil {
+		return out
 	}
-	return "customfield_10016"
+	if cfg.Estimation.Field.FieldID != "" {
+		out.EstimationFieldID = cfg.Estimation.Field.FieldID
+	}
+	for _, col := range cfg.ColumnConfig.Columns {
+		if col.Name == "" {
+			continue
+		}
+		var ids []string
+		for _, st := range col.Statuses {
+			if st.ID != "" {
+				ids = append(ids, st.ID)
+			}
+		}
+		out.Columns = append(out.Columns, boardColumnConfig{Name: col.Name, StatusIDs: ids})
+	}
+	return out
+}
+
+func (p provider) boardEstimationField(ctx context.Context, token, siteID string, boardID int) string {
+	return p.boardConfig(ctx, token, siteID, boardID).EstimationFieldID
 }
 
 type sprintQuery struct {
@@ -352,8 +397,9 @@ func nestedString(fields map[string]any, key, sub string) string {
 	return s
 }
 
-func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQuery) ([]boardCard, error) {
-	pointsField := p.boardEstimationField(ctx, token, q.siteID, q.boardID)
+func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQuery) ([]boardCard, []boardColumnConfig, error) {
+	cfg := p.boardConfig(ctx, token, q.siteID, q.boardID)
+	pointsField := cfg.EstimationFieldID
 	var cards []boardCard
 	startAt := 0
 	for {
@@ -370,7 +416,7 @@ func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQu
 			} `json:"issues"`
 		}
 		if err := p.getJiraJSON(ctx, token, q.siteID, path, &page); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, issue := range page.Issues {
 			if issue.Key == "" {
@@ -381,6 +427,7 @@ func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQu
 			}
 			summary, _ := issue.Fields["summary"].(string)
 			status := nestedString(issue.Fields, "status", "name")
+			statusID := nestedString(issue.Fields, "status", "id")
 			if status == "" {
 				status = "未分類"
 			}
@@ -396,6 +443,7 @@ func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQu
 				Key:      issue.Key,
 				Summary:  summary,
 				Status:   status,
+				StatusID: statusID,
 				Assignee: assignee,
 				Points:   points,
 				URL:      jiraURL(q.siteURL, "/browse/"+url.PathEscape(issue.Key)),
@@ -406,7 +454,7 @@ func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQu
 			break
 		}
 	}
-	return cards, nil
+	return cards, cfg.Columns, nil
 }
 
 func (p provider) readJSON(req *http.Request, out any) error {
@@ -424,11 +472,15 @@ func (p provider) readJSON(req *http.Request, out any) error {
 
 func parseJiraError(resp *http.Response) error {
 	var body struct {
+		Message       string            `json:"message"`
 		ErrorMessages []string          `json:"errorMessages"`
 		Errors        map[string]string `json:"errors"`
 	}
 	var parts []string
 	if json.NewDecoder(resp.Body).Decode(&body) == nil {
+		if body.Message != "" {
+			parts = append(parts, body.Message)
+		}
 		parts = append(parts, body.ErrorMessages...)
 		for k, v := range body.Errors {
 			parts = append(parts, fmt.Sprintf("%s: %s", k, v))
