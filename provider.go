@@ -51,9 +51,39 @@ type sprint struct {
 	State string `json:"state"`
 }
 
+type issueTypeBadge struct {
+	Name string
+	Kind string
+}
+
+func makeIssueTypeBadge(name string) issueTypeBadge {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return issueTypeBadge{}
+	}
+	lower := strings.ToLower(name)
+	kind := "other"
+	switch {
+	case strings.Contains(lower, "epic"):
+		kind = "epic"
+	case strings.Contains(lower, "bug") || strings.Contains(lower, "defect") || strings.Contains(lower, "incident"):
+		kind = "bug"
+	case strings.Contains(lower, "story"):
+		kind = "story"
+	case strings.Contains(lower, "improvement") || strings.Contains(lower, "enhance") || strings.Contains(lower, "feature"):
+		kind = "improvement"
+	case strings.Contains(lower, "sub-task") || strings.Contains(lower, "subtask") || strings.Contains(lower, "sub task"):
+		kind = "subtask"
+	case strings.Contains(lower, "task"):
+		kind = "task"
+	}
+	return issueTypeBadge{Name: name, Kind: kind}
+}
+
 type boardCard struct {
 	Key        string
 	Summary    string
+	TypeBadge  issueTypeBadge
 	Status     string
 	StatusID   string
 	Assignee   string
@@ -83,6 +113,7 @@ type savedFilter struct {
 type searchRow struct {
 	Key         string
 	Summary     string
+	TypeBadge   issueTypeBadge
 	Status      string
 	Assignee    string
 	AssigneeID  string
@@ -120,16 +151,17 @@ func formatEpicLabel(key, summary string) string {
 }
 
 type issueLink struct {
-	ID             string
-	TypeName       string
-	Direction      string // "outward" or "inward"
-	Relation       string
-	OptionValue    string // "outward|Blocks" or "inward|Blocks"
-	TargetKey      string
-	TargetSummary  string
-	TargetStatus   string
-	TargetAssignee string
-	TargetURL      string
+	ID              string
+	TypeName        string
+	Direction       string // "outward" or "inward"
+	Relation        string
+	OptionValue     string // "outward|Blocks" or "inward|Blocks"
+	TargetKey       string
+	TargetSummary   string
+	TargetTypeBadge issueTypeBadge
+	TargetStatus    string
+	TargetAssignee  string
+	TargetURL       string
 }
 
 type issueLinkType struct {
@@ -150,9 +182,20 @@ type issueSprint struct {
 	State string
 }
 
+type epicChildIssue struct {
+	Key       string
+	Summary   string
+	TypeBadge issueTypeBadge
+	Status    string
+	Assignee  string
+	URL       string
+}
+
 type issueDetail struct {
 	Key           string
 	Summary       string
+	TypeBadge     issueTypeBadge
+	IsEpic        bool
 	Status        string
 	Assignee      string
 	AssigneeID    string
@@ -168,6 +211,7 @@ type issueDetail struct {
 	Description   string
 	HasRichFormat bool
 	Labels        []string
+	EpicChildren  []epicChildIssue
 	Links         []issueLink
 	URL           string
 }
@@ -521,6 +565,7 @@ func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQu
 			cards = append(cards, boardCard{
 				Key:        issue.Key,
 				Summary:    summary,
+				TypeBadge:  makeIssueTypeBadge(nestedString(issue.Fields, "issuetype", "name")),
 				Status:     status,
 				StatusID:   statusID,
 				Assignee:   assignee,
@@ -1169,7 +1214,7 @@ func (p provider) projectEpics(ctx context.Context, token, siteID, projectID str
 
 func (p provider) searchIssues(ctx context.Context, token string, req searchRequest) (searchPage, error) {
 	sprintField, epicLinkField := p.agileFieldIDs(ctx, token, req.siteID)
-	reqFields := []string{"summary", "status", "assignee", "project", "parent", "updated", sprintField}
+	reqFields := []string{"summary", "status", "assignee", "project", "parent", "updated", "issuetype", sprintField}
 	if epicLinkField != "" {
 		reqFields = append(reqFields, epicLinkField)
 	}
@@ -1343,6 +1388,7 @@ func extractSearchRow(fields map[string]any, key, siteURL, sprintField, epicLink
 	return searchRow{
 		Key:         key,
 		Summary:     summary,
+		TypeBadge:   makeIssueTypeBadge(nestedString(fields, "issuetype", "name")),
 		Status:      status,
 		Assignee:    assignee,
 		AssigneeID:  assigneeID,
@@ -1406,27 +1452,29 @@ func extractIssueLinks(raw any, siteURL string) []issueLink {
 		if rel == "" {
 			rel = typeName
 		}
-		var targetSummary, targetStatus, targetAssignee string
+		var targetSummary, targetStatus, targetAssignee, targetTypeName string
 		if tf, ok := target["fields"].(map[string]any); ok {
 			targetSummary, _ = tf["summary"].(string)
 			targetStatus = nestedString(tf, "status", "name")
 			targetAssignee = nestedString(tf, "assignee", "displayName")
+			targetTypeName = nestedString(tf, "issuetype", "name")
 		}
 		optVal := dir + "|" + typeName
 		if dir == "inward" && strings.EqualFold(nestedString(m, "type", "inward"), nestedString(m, "type", "outward")) {
 			optVal = "outward|" + typeName
 		}
 		out = append(out, issueLink{
-			ID:             id,
-			TypeName:       typeName,
-			Direction:      dir,
-			Relation:       rel,
-			OptionValue:    optVal,
-			TargetKey:      targetKey,
-			TargetSummary:  targetSummary,
-			TargetStatus:   targetStatus,
-			TargetAssignee: targetAssignee,
-			TargetURL:      jiraURL(siteURL, "/browse/"+url.PathEscape(targetKey)),
+			ID:              id,
+			TypeName:        typeName,
+			Direction:       dir,
+			Relation:        rel,
+			OptionValue:     optVal,
+			TargetKey:       targetKey,
+			TargetSummary:   targetSummary,
+			TargetTypeBadge: makeIssueTypeBadge(targetTypeName),
+			TargetStatus:    targetStatus,
+			TargetAssignee:  targetAssignee,
+			TargetURL:       jiraURL(siteURL, "/browse/"+url.PathEscape(targetKey)),
 		})
 	}
 	return out
@@ -1480,6 +1528,53 @@ func (p provider) populateLinkedAssignees(ctx context.Context, token, siteID str
 	}
 }
 
+func (p provider) epicChildIssues(ctx context.Context, token, siteID, siteURL, projectID, epicKey, epicLinkField string) []epicChildIssue {
+	queryChildren := func(jql string) ([]epicChildIssue, error) {
+		body := map[string]any{
+			"jql":        jql,
+			"maxResults": 100,
+			"fields":     []string{"summary", "status", "assignee", "issuetype"},
+		}
+		var res struct {
+			Issues []struct {
+				Key    string         `json:"key"`
+				Fields map[string]any `json:"fields"`
+			} `json:"issues"`
+		}
+		if err := p.postJiraJSON(ctx, token, siteID, "/rest/api/3/search/jql", body, &res); err != nil {
+			return nil, err
+		}
+		out := make([]epicChildIssue, 0, len(res.Issues))
+		for _, iss := range res.Issues {
+			if iss.Key == "" {
+				continue
+			}
+			summary, _ := iss.Fields["summary"].(string)
+			status := nestedString(iss.Fields, "status", "name")
+			assignee := nestedString(iss.Fields, "assignee", "displayName")
+			if assignee == "" {
+				assignee = "未指派"
+			}
+			out = append(out, epicChildIssue{
+				Key:       iss.Key,
+				Summary:   summary,
+				TypeBadge: makeIssueTypeBadge(nestedString(iss.Fields, "issuetype", "name")),
+				Status:    status,
+				Assignee:  assignee,
+				URL:       jiraURL(siteURL, "/browse/"+url.PathEscape(iss.Key)),
+			})
+		}
+		return out, nil
+	}
+	items, err := queryChildren(fmt.Sprintf(`project = %s AND parent = %q ORDER BY created ASC`, projectID, epicKey))
+	if (err != nil || len(items) == 0) && epicLinkField != "" {
+		if fallback, fbErr := queryChildren(fmt.Sprintf(`project = %s AND "Epic Link" = %q ORDER BY created ASC`, projectID, epicKey)); fbErr == nil && len(fallback) > 0 {
+			return fallback
+		}
+	}
+	return items
+}
+
 func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQuery) (issueDetail, error) {
 	var res struct {
 		Key    string         `json:"key"`
@@ -1513,9 +1608,16 @@ func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQu
 	desc, rich := extractADFText(res.Fields["description"])
 	links := extractIssueLinks(res.Fields["issuelinks"], q.siteURL)
 	p.populateLinkedAssignees(ctx, token, q.siteID, links)
+	epicIssue := isEpicIssue(res.Fields)
+	var epicChildren []epicChildIssue
+	if epicIssue {
+		epicChildren = p.epicChildIssues(ctx, token, q.siteID, q.siteURL, q.projectID, key, epicLinkField)
+	}
 	return issueDetail{
 		Key:           base.Key,
 		Summary:       base.Summary,
+		TypeBadge:     base.TypeBadge,
+		IsEpic:        epicIssue,
 		Status:        base.Status,
 		Assignee:      base.Assignee,
 		AssigneeID:    nestedString(res.Fields, "assignee", "accountId"),
@@ -1531,6 +1633,7 @@ func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQu
 		Description:   desc,
 		HasRichFormat: rich,
 		Labels:        extractLabels(res.Fields["labels"]),
+		EpicChildren:  epicChildren,
 		Links:         links,
 		URL:           base.URL,
 	}, nil

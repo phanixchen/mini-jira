@@ -4006,3 +4006,149 @@ func TestIssueDrawerExpandSprintsAndClearAllSprints(t *testing.T) {
 		t.Fatalf("expected active sprint cleared and closed sprint preserved, status=%d payload=%#v html:\n%s", clrResp.StatusCode, clearedPayload, clrHTML)
 	}
 }
+
+func TestIssueTypeIconsAcrossBoardSearchAndDrawer(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case r.URL.Path == "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case r.URL.Path == "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			fmt.Fprint(w, `{"total":3,"issues":[
+				{"key":"ALP-1","fields":{"summary":"Fix crash","issuetype":{"name":"Bug","hierarchyLevel":0},"status":{"id":"1","name":"To Do"},"project":{"id":"100"}}},
+				{"key":"ALP-2","fields":{"summary":"User checkout","issuetype":{"name":"Story","hierarchyLevel":0},"status":{"id":"1","name":"To Do"},"project":{"id":"100"}}},
+				{"key":"ALP-3","fields":{"summary":"Faster cache","issuetype":{"name":"Improvement","hierarchyLevel":0},"status":{"id":"1","name":"To Do"},"project":{"id":"100"}}}
+			]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/filter/my":
+			fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/search/jql":
+			fmt.Fprint(w, `{"isLast":true,"issues":[
+				{"key":"ALP-10","fields":{"summary":"Platform Epic","issuetype":{"name":"Epic"},"status":{"name":"In Progress"},"project":{"id":"100"}}},
+				{"key":"ALP-11","fields":{"summary":"Routine task","issuetype":{"name":"Task"},"status":{"name":"To Do"},"project":{"id":"100"}}},
+				{"key":"ALP-12","fields":{"summary":"Custom spike","issuetype":{"name":"Spike"},"status":{"name":"To Do"},"project":{"id":"100"}}}
+			]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" && r.Method == http.MethodGet:
+			fmt.Fprint(w, `{"key":"ALP-1","fields":{"summary":"Fix crash","issuetype":{"name":"Bug"},"status":{"name":"To Do"},"project":{"id":"100"}}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/editmeta":
+			fmt.Fprint(w, `{"fields":{"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}}}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/transitions":
+			fmt.Fprint(w, `{"transitions":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// Sprint board shows bug, story, improvement icons
+	boardHTML := readBody(t, visit(t, app, "/", sess))
+	for _, want := range []string{`data-issue-type="bug"`, `data-issue-type="story"`, `data-issue-type="improvement"`} {
+		if !strings.Contains(boardHTML, want) {
+			t.Fatalf("expected %s on Sprint board, got:\n%s", want, boardHTML)
+		}
+	}
+
+	// Search results show epic, task, other icons
+	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"project = 100"}}, sess)
+	searchHTML := readBody(t, visit(t, app, "/search", sess))
+	for _, want := range []string{`data-issue-type="epic"`, `data-issue-type="task"`, `data-issue-type="other"`} {
+		if !strings.Contains(searchHTML, want) {
+			t.Fatalf("expected %s in search results, got:\n%s", want, searchHTML)
+		}
+	}
+
+	// Issue drawer shows bug icon next to title
+	req := httptest.NewRequest(http.MethodGet, "/issues/ALP-1", nil)
+	req.Header.Set(drawerHeader, "1")
+	req.AddCookie(sess)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawerHTML := readBody(t, resp)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(drawerHTML, `data-issue-type="bug"`) {
+		t.Fatalf("expected bug icon in issue drawer title, got %d:\n%s", resp.StatusCode, drawerHTML)
+	}
+}
+
+func TestEpicIssueDisplaysChildIssuesSeparatelyFromLinkedIssues(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case r.URL.Path == "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case r.URL.Path == "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-10" && r.Method == http.MethodGet:
+			fmt.Fprint(w, `{"key":"ALP-10","fields":{"summary":"Checkout Epic","issuetype":{"name":"Epic","hierarchyLevel":1},"status":{"name":"In Progress"},"project":{"id":"100"},"issuelinks":[]}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-10/editmeta":
+			fmt.Fprint(w, `{"fields":{"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}}}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-10/transitions":
+			fmt.Fprint(w, `{"transitions":[]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/search/jql":
+			var req struct {
+				JQL string `json:"jql"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if strings.Contains(req.JQL, `parent = "ALP-10"`) {
+				fmt.Fprint(w, `{"isLast":true,"issues":[
+					{"key":"ALP-11","fields":{"summary":"Build cart UI","issuetype":{"name":"Story"},"status":{"name":"In Progress"},"assignee":{"displayName":"Alice"}}},
+					{"key":"ALP-12","fields":{"summary":"Fix tax rounding","issuetype":{"name":"Bug"},"status":{"name":"To Do"},"assignee":null}}
+				]}`)
+				return
+			}
+			fmt.Fprint(w, `{"isLast":true,"issues":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// Drawer view for Epic shows dedicated Epic children section separate from Linked Issues
+	req := httptest.NewRequest(http.MethodGet, "/issues/ALP-10", nil)
+	req.Header.Set(drawerHeader, "1")
+	req.AddCookie(sess)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawerHTML := readBody(t, resp)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(drawerHTML, "Epic 內的所有票券（2）") || !strings.Contains(drawerHTML, `data-epic-child-key="ALP-11"`) || !strings.Contains(drawerHTML, "Build cart UI") || !strings.Contains(drawerHTML, "Alice") || !strings.Contains(drawerHTML, `data-epic-child-key="ALP-12"`) || !strings.Contains(drawerHTML, "未指派") || !strings.Contains(drawerHTML, "目前沒有關聯票券") {
+		t.Fatalf("expected dedicated Epic children section separate from Linked Issues, got %d:\n%s", resp.StatusCode, drawerHTML)
+	}
+
+	// Standalone Epic page opens child issues in new standalone tabs
+	standaloneHTML := readBody(t, visit(t, app, "/issues/ALP-10?standalone=1", sess))
+	if !strings.Contains(standaloneHTML, "Epic 內的所有票券（2）") || !strings.Contains(standaloneHTML, `href="/issues/ALP-11?standalone=1" target="_blank"`) {
+		t.Fatalf("expected standalone Epic page to list child issues with standalone tab links, got:\n%s", standaloneHTML)
+	}
+}

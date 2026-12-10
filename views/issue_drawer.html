@@ -35,7 +35,10 @@
     <p class="notice notice-err" role="alert">{{.Error}}</p>
     {{end}}
     {{if .Issue}}
-    <h3 class="drawer-title">{{.Issue.Summary}}</h3>
+    <div class="drawer-title-row">
+      {{template "issue_type_icon" .Issue.TypeBadge}}
+      <h3 class="drawer-title">{{.Issue.Summary}}</h3>
+    </div>
     <dl class="drawer-meta">
       <dt>狀態</dt>
       <dd>{{.Issue.Status}}</dd>
@@ -203,6 +206,35 @@
       {{end}}
     </div>
     {{end}}
+    {{if .Issue.IsEpic}}
+    <div class="drawer-section drawer-epic-children">
+      <h4>Epic 內的所有票券（{{len .Issue.EpicChildren}}）</h4>
+      {{if .Issue.EpicChildren}}
+      <ul class="drawer-link-list">
+        {{range .Issue.EpicChildren}}
+        <li class="drawer-link-item" data-epic-child-key="{{.Key}}">
+          <div class="drawer-link-row">
+            <div class="drawer-link-main">
+              <span class="key-link-group">
+                {{if $.Standalone}}
+                <a href="/issues/{{.Key}}?standalone=1" target="_blank" rel="noopener" class="drawer-link-key" title="在新分頁獨立編輯 {{.Key}}">{{.Key}}</a>
+                {{else}}
+                <a href="/issues/{{.Key}}" class="drawer-link-key open-drawer" data-issue-key="{{.Key}}">{{.Key}}</a>
+                {{end}}
+                {{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁" aria-label="在 Jira 原頁開啟 {{.Key}}"><svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a><button type="button" class="copy-jira-link" data-copy-url="{{.URL}}" title="複製 Jira 連結" aria-label="複製 {{.Key}} 的 Jira 連結"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button>{{end}}
+              </span>
+              {{if .Summary}}<span class="drawer-link-summary summary-with-icon">{{template "issue_type_icon" .TypeBadge}}<span>{{.Summary}}</span></span>{{end}}
+              {{if or .Status .Assignee}}<span class="drawer-link-status">{{if .Status}}（{{.Status}}{{if .Assignee}} · {{.Assignee}}{{end}}）{{else}}（{{.Assignee}}）{{end}}</span>{{end}}
+            </div>
+          </div>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}
+      <p class="modal-hint">此 Epic 目前沒有子票券。</p>
+      {{end}}
+    </div>
+    {{end}}
     <div class="drawer-section drawer-labels">
       <h4>Labels</h4>
       {{if .Issue.Labels}}
@@ -266,7 +298,7 @@
                 {{end}}
                 {{if .TargetURL}}<a href="{{.TargetURL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁" aria-label="在 Jira 原頁開啟 {{.TargetKey}}"><svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a><button type="button" class="copy-jira-link" data-copy-url="{{.TargetURL}}" title="複製 Jira 連結" aria-label="複製 {{.TargetKey}} 的 Jira 連結"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button>{{end}}
               </span>
-              {{if .TargetSummary}}<span class="drawer-link-summary">{{.TargetSummary}}</span>{{end}}
+              {{if .TargetSummary}}<span class="drawer-link-summary summary-with-icon">{{template "issue_type_icon" .TargetTypeBadge}}<span>{{.TargetSummary}}</span></span>{{end}}
               {{if or .TargetStatus .TargetAssignee}}<span class="drawer-link-status">{{if .TargetStatus}}（{{.TargetStatus}}{{if .TargetAssignee}} · {{.TargetAssignee}}{{end}}）{{else}}（{{.TargetAssignee}}）{{end}}</span>{{end}}
             </div>
             {{if $.CanManageLinks}}

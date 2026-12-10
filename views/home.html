@@ -110,6 +110,42 @@
       height: 0.85rem;
       display: block;
     }
+    .issue-type-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 1rem;
+      height: 1rem;
+      flex-shrink: 0;
+      vertical-align: -0.15em;
+    }
+    .issue-type-icon svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .summary-with-icon {
+      display: inline-flex;
+      align-items: flex-start;
+      gap: 0.4rem;
+    }
+    .summary-with-icon .issue-type-icon {
+      margin-top: 0.2rem;
+    }
+    .drawer-title-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+    .drawer-title-row .issue-type-icon {
+      width: 1.15rem;
+      height: 1.15rem;
+      margin-top: 0.25rem;
+    }
+    .drawer-title-row .drawer-title {
+      margin-bottom: 0;
+    }
 
     h1, h2, h3, h4, p { margin: 0; }
     h2 {
@@ -1451,7 +1487,7 @@
                 <a href="/issues/{{.Key}}" class="board-card-edit open-drawer" data-issue-key="{{.Key}}">編輯</a>
               </div>
               <div class="board-card-epic" data-card-epic title="{{.Epic}}"{{if not .Epic}} style="display: none;"{{end}}>{{.Epic}}</div>
-              <div class="board-card-summary"><a href="/issues/{{.Key}}" class="open-drawer" data-issue-key="{{.Key}}" data-card-summary>{{.Summary}}</a></div>
+              <div class="board-card-summary"><a href="/issues/{{.Key}}" class="open-drawer summary-with-icon" data-issue-key="{{.Key}}">{{template "issue_type_icon" .TypeBadge}}<span data-card-summary>{{.Summary}}</span></a></div>
               <div class="board-card-meta"><span class="key-link-group"><span data-card-assignee>負責人：{{.Assignee}}</span>{{if .AssigneeID}}<button type="button" class="copy-jira-link" data-copy-url="{{.AssigneeID}}" data-copy-title="複製負責人 ID" title="複製負責人 ID" aria-label="複製 {{.Assignee}} 的 ID"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button>{{end}}</span><span data-card-points{{if not .Points}} style="display: none;"{{end}}>{{if .Points}}點數：{{.Points}}{{end}}</span></div>
             </article>
             {{end}}
@@ -1656,7 +1692,7 @@
               {{range .Search.Rows}}
               <tr data-row-key="{{.Key}}">
                 <td data-col="key" data-sort-value="{{.Key}}">{{if .URL}}<span class="key-link-group"><a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a><button type="button" class="copy-jira-link" data-copy-url="{{.URL}}" title="複製 Jira 連結" aria-label="複製 {{.Key}} 的 Jira 連結"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></span>{{else}}{{.Key}}{{end}}</td>
-                <td data-col="summary">{{.Summary}}</td>
+                <td data-col="summary" data-sort-value="{{.Summary}}"><span class="summary-with-icon">{{template "issue_type_icon" .TypeBadge}}<span data-col-text>{{.Summary}}</span></span></td>
                 <td data-col="epic">{{if .Epic}}{{.Epic}}{{else}}無{{end}}</td>
                 <td data-col="status">{{.Status}}</td>
                 <td data-col="assignee" data-sort-value="{{.Assignee}}"><span class="key-link-group"><span data-col-text>{{.Assignee}}</span>{{if .AssigneeID}}<button type="button" class="copy-jira-link" data-copy-url="{{.AssigneeID}}" data-copy-title="複製負責人 ID" title="複製負責人 ID" aria-label="複製 {{.Assignee}} 的 ID"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button>{{end}}</span></td>
@@ -2127,7 +2163,12 @@
                     var st = row.querySelector('[data-col="status"]');
                     var asg = row.querySelector('[data-col="assignee"]');
                     var sp = row.querySelector('[data-col="sprint"]');
-                    if (sum) sum.textContent = inner.dataset.issueSummary || "";
+                    if (sum) {
+                      var sumText = sum.querySelector("[data-col-text]");
+                      if (sumText) sumText.textContent = inner.dataset.issueSummary || "";
+                      else sum.textContent = inner.dataset.issueSummary || "";
+                      sum.dataset.sortValue = inner.dataset.issueSummary || "";
+                    }
                     if (ep) ep.textContent = inner.dataset.issueEpic || "無";
                     if (st) st.textContent = inner.dataset.issueStatus || "";
                     if (asg) {
