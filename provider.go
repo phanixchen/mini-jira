@@ -80,14 +80,16 @@ type savedFilter struct {
 }
 
 type searchRow struct {
-	Key      string
-	Summary  string
-	Status   string
-	Assignee string
-	EpicKey  string
-	Epic     string
-	Sprint   string
-	URL      string
+	Key         string
+	Summary     string
+	Status      string
+	Assignee    string
+	EpicKey     string
+	Epic        string
+	Sprint      string
+	Updated     string
+	UpdatedSort string
+	URL         string
 }
 
 type searchPage struct {
@@ -958,7 +960,7 @@ func (p provider) projectEpics(ctx context.Context, token, siteID, projectID str
 
 func (p provider) searchIssues(ctx context.Context, token string, req searchRequest) (searchPage, error) {
 	sprintField, epicLinkField := p.agileFieldIDs(ctx, token, req.siteID)
-	reqFields := []string{"summary", "status", "assignee", "project", "parent", sprintField}
+	reqFields := []string{"summary", "status", "assignee", "project", "parent", "updated", sprintField}
 	if epicLinkField != "" {
 		reqFields = append(reqFields, epicLinkField)
 	}
@@ -1094,6 +1096,28 @@ func extractADFText(raw any) (string, bool) {
 	return strings.TrimSpace(strings.Join(lines, "\n")), rich
 }
 
+func formatJiraUpdated(raw any) (display, sortKey string) {
+	s, ok := raw.(string)
+	if !ok {
+		return "", ""
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	for _, layout := range []string{
+		"2006-01-02T15:04:05.999999999-0700",
+		"2006-01-02T15:04:05-0700",
+		time.RFC3339Nano,
+		time.RFC3339,
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.Local().Format("2006-01-02 15:04"), t.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	return s, s
+}
+
 func extractSearchRow(fields map[string]any, key, siteURL, sprintField, epicLinkField string) searchRow {
 	summary, _ := fields["summary"].(string)
 	status := nestedString(fields, "status", "name")
@@ -1105,15 +1129,18 @@ func extractSearchRow(fields map[string]any, key, siteURL, sprintField, epicLink
 		assignee = "未指派"
 	}
 	epicKey, epicLabel := extractEpic(fields, epicLinkField)
+	updated, updatedSort := formatJiraUpdated(fields["updated"])
 	return searchRow{
-		Key:      key,
-		Summary:  summary,
-		Status:   status,
-		Assignee: assignee,
-		EpicKey:  epicKey,
-		Epic:     epicLabel,
-		Sprint:   extractSprintName(fields[sprintField]),
-		URL:      jiraURL(siteURL, "/browse/"+url.PathEscape(key)),
+		Key:         key,
+		Summary:     summary,
+		Status:      status,
+		Assignee:    assignee,
+		EpicKey:     epicKey,
+		Epic:        epicLabel,
+		Sprint:      extractSprintName(fields[sprintField]),
+		Updated:     updated,
+		UpdatedSort: updatedSort,
+		URL:         jiraURL(siteURL, "/browse/"+url.PathEscape(key)),
 	}
 }
 

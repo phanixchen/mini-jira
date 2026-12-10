@@ -3462,7 +3462,7 @@ func TestEpicDisplayOnBoardSearchAndEditableInDrawer(t *testing.T) {
 				return
 			}
 			fmt.Fprint(w, `{"isLast":true,"issues":[
-				{"key":"ALP-1","fields":{"summary":"Checkout button","status":{"name":"To Do"},"project":{"id":"100"},"parent":{"key":"ALP-10","fields":{"summary":"Checkout Redesign"}}}}
+				{"key":"ALP-1","fields":{"summary":"Checkout button","status":{"name":"To Do"},"project":{"id":"100"},"updated":"2026-12-10T05:05:12.345+0000","parent":{"key":"ALP-10","fields":{"summary":"Checkout Redesign"}}}}
 			]}`)
 		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" && r.Method == http.MethodGet:
 			fmt.Fprint(w, `{"key":"ALP-1","fields":{"summary":"Checkout button","status":{"name":"To Do"},"project":{"id":"100"},"parent":{"key":"ALP-10","fields":{"summary":"Checkout Redesign"}}}}`)
@@ -3502,11 +3502,11 @@ func TestEpicDisplayOnBoardSearchAndEditableInDrawer(t *testing.T) {
 		t.Fatalf("expected board card drawer trigger and external Jira link indicator, got:\n%s", boardBody)
 	}
 
-	// 2. Search results table displays Epic column
+	// 2. Search results table displays Epic & Updated columns with sortable headers (excluding 操作)
 	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"status = \"To Do\""}}, sess)
 	searchBody := readBody(t, visit(t, app, "/search", sess))
-	if !strings.Contains(searchBody, `<th>Epic</th>`) || !strings.Contains(searchBody, `data-col="epic">ALP-10 Checkout Redesign<`) {
-		t.Fatalf("expected search table to display Epic column and value, got:\n%s", searchBody)
+	if !strings.Contains(searchBody, `data-sort-col="epic"`) || !strings.Contains(searchBody, `data-col="epic">ALP-10 Checkout Redesign<`) || !strings.Contains(searchBody, `data-sort-col="updated"`) || !strings.Contains(searchBody, `data-sort-value="2026-12-10T05:05:12.345Z"`) || !strings.Contains(searchBody, `<th>操作</th>`) {
+		t.Fatalf("expected search table to display sortable Epic & Updated columns and non-sortable 操作, got:\n%s", searchBody)
 	}
 
 	// 3. Issue drawer shows Epic metadata and editable Epic select with project Epics
