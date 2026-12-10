@@ -32,9 +32,6 @@
   </div>
   {{if .Issue}}
   <div class="drawer-body">
-  {{if .Issue.HasRichFormat}}
-  <p class="notice">此票包含富文字或進階格式，複雜內容請{{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">前往 Jira 原頁檢視與編輯<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}於 Jira 原頁檢視{{end}}。</p>
-  {{end}}
   <div class="drawer-section drawer-sprint">
     <h4>排入 Sprint</h4>
     {{if .TargetSprint}}
@@ -81,10 +78,22 @@
         <input type="text" name="summary" value="{{.Input.Summary}}" required>
       </label>
       {{end}}
-      {{if .EditDescription}}
+      {{if and .EditDescription (not .Issue.HasRichFormat)}}
       <label>描述（純文字）
         <textarea name="description" rows="4">{{.Input.Description}}</textarea>
       </label>
+      {{else}}
+      <div class="drawer-field-readonly">
+        <div class="drawer-field-label">描述</div>
+        {{if .Issue.HasRichFormat}}
+        <p class="notice" style="margin-bottom: 0;">此票包含富文字或進階格式，複雜內容請{{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">前往 Jira 原頁檢視與編輯<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}於 Jira 原頁檢視{{end}}。</p>
+        {{end}}
+        {{if .Issue.Description}}
+        <pre class="drawer-desc">{{.Issue.Description}}</pre>
+        {{else}}
+        <p class="modal-hint">（無描述）</p>
+        {{end}}
+      </div>
       {{end}}
       {{if .EditAssignee}}
       <label>負責人
@@ -124,15 +133,19 @@
       <div><button type="submit" class="btn-primary">儲存變更</button></div>
     </form>
   </div>
-  {{end}}
+  {{else}}
   <div class="drawer-section">
     <h4>描述</h4>
+    {{if .Issue.HasRichFormat}}
+    <p class="notice">此票包含富文字或進階格式，複雜內容請{{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">前往 Jira 原頁檢視與編輯<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}於 Jira 原頁檢視{{end}}。</p>
+    {{end}}
     {{if .Issue.Description}}
     <pre class="drawer-desc">{{.Issue.Description}}</pre>
     {{else}}
     <p class="modal-hint">（無描述）</p>
     {{end}}
   </div>
+  {{end}}
   {{if .Issue.URL}}
   <p class="drawer-footer-link"><a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">在 Jira 原頁開啟 {{.Issue.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a></p>
   {{end}}
