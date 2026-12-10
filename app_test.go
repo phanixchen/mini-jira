@@ -3439,8 +3439,9 @@ func TestEpicDisplayOnBoardSearchAndEditableInDrawer(t *testing.T) {
 		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
 			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
 		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
-			fmt.Fprint(w, `{"total":1,"issues":[
-				{"key":"ALP-1","fields":{"summary":"Checkout button","status":{"id":"1","name":"To Do"},"project":{"id":"100"},"epic":{"key":"ALP-10","name":"Checkout Redesign"}}}
+			fmt.Fprint(w, `{"total":2,"issues":[
+				{"key":"ALP-1","fields":{"summary":"Checkout button","issuetype":{"name":"Task","hierarchyLevel":0},"status":{"id":"1","name":"To Do"},"project":{"id":"100"},"epic":{"key":"ALP-10","name":"Checkout Redesign"}}},
+				{"key":"ALP-10","fields":{"summary":"Checkout Redesign Epic Card","issuetype":{"name":"Epic","hierarchyLevel":1},"status":{"id":"1","name":"To Do"},"project":{"id":"100"}}}
 			]}`)
 		case r.URL.Path == "/ex/jira/site-a/rest/api/3/filter/my":
 			fmt.Fprint(w, `[]`)
@@ -3485,10 +3486,13 @@ func TestEpicDisplayOnBoardSearchAndEditableInDrawer(t *testing.T) {
 	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
 	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
 
-	// 1. Sprint board card displays Epic, drawer edit link, and external Jira link indicator
+	// 1. Sprint board card displays Epic, drawer edit link, external Jira link indicator, and excludes Epic-type issue cards
 	boardBody := readBody(t, visit(t, app, "/", sess))
 	if !strings.Contains(boardBody, "ALP-10 Checkout Redesign") {
 		t.Fatalf("expected Sprint board card to display Epic, got:\n%s", boardBody)
+	}
+	if strings.Contains(boardBody, "Checkout Redesign Epic Card") || strings.Contains(boardBody, `data-card-key="ALP-10"`) {
+		t.Fatalf("Sprint board must not render Epic issue as a board card:\n%s", boardBody)
 	}
 	if !strings.Contains(boardBody, `href="/issues/ALP-1" class="board-card-edit open-drawer"`) || !strings.Contains(boardBody, `target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁"`) {
 		t.Fatalf("expected board card drawer trigger and external Jira link indicator, got:\n%s", boardBody)

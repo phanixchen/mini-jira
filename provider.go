@@ -420,6 +420,18 @@ func nestedString(fields map[string]any, key, sub string) string {
 	return s
 }
 
+func isEpicIssue(fields map[string]any) bool {
+	it, ok := fields["issuetype"].(map[string]any)
+	if !ok {
+		return false
+	}
+	if level, ok := it["hierarchyLevel"].(float64); ok && level == 1 {
+		return true
+	}
+	name, _ := it["name"].(string)
+	return strings.EqualFold(strings.TrimSpace(name), "epic")
+}
+
 func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQuery) ([]boardCard, []boardColumnConfig, error) {
 	cfg := p.boardConfig(ctx, token, q.siteID, q.boardID)
 	pointsField := cfg.EstimationFieldID
@@ -446,6 +458,9 @@ func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQu
 				continue
 			}
 			if id := nestedString(issue.Fields, "project", "id"); id != "" && id != q.projectID {
+				continue
+			}
+			if isEpicIssue(issue.Fields) {
 				continue
 			}
 			summary, _ := issue.Fields["summary"].(string)

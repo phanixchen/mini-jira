@@ -1,32 +1,37 @@
 <div class="drawer-inner" role="region" aria-label="Issue 詳情側欄"{{if .Issue}} data-issue-key="{{.Issue.Key}}" data-issue-summary="{{.Issue.Summary}}" data-issue-epic="{{.Issue.Epic}}" data-issue-status="{{.Issue.Status}}" data-issue-assignee="{{.Issue.Assignee}}" data-issue-points="{{.Issue.Points}}" data-issue-sprint="{{.Issue.Sprint}}"{{end}}{{if .Dirty}} data-dirty="1"{{end}}>
-  <div class="drawer-header">
-    <div class="drawer-key">
-      {{if .Issue}}
-      {{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Issue.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}{{.Issue.Key}}{{end}}
-      {{else}}
-      票券詳情
-      {{end}}
+  <div class="drawer-pinned">
+    <div class="drawer-header">
+      <div class="drawer-key">
+        {{if .Issue}}
+        {{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Issue.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}{{.Issue.Key}}{{end}}
+        {{else}}
+        票券詳情
+        {{end}}
+      </div>
+      <form method="post" action="/drawer/close" data-close-drawer>
+        <button type="submit" class="btn-quiet">關閉側欄</button>
+      </form>
     </div>
-    <form method="post" action="/drawer/close" data-close-drawer>
-      <button type="submit" class="btn-quiet">關閉側欄</button>
-    </form>
+    {{if .SavedMessage}}
+    <p class="notice notice-ok" role="status">{{.SavedMessage}}</p>
+    {{end}}
+    {{if .Error}}
+    <p class="notice notice-err" role="alert">{{.Error}}</p>
+    {{end}}
+    {{if .Issue}}
+    <h3 class="drawer-title">{{.Issue.Summary}}</h3>
+    <dl class="drawer-meta">
+      <dt>狀態</dt><dd>{{.Issue.Status}}</dd>
+      <dt>Epic</dt><dd>{{if .Issue.Epic}}{{.Issue.Epic}}{{else}}無{{end}}</dd>
+      <dt>負責人</dt><dd>{{.Issue.Assignee}}</dd>
+      <dt>優先級</dt><dd>{{.Issue.Priority}}</dd>
+      {{if .Issue.Points}}<dt>點數</dt><dd>{{.Issue.Points}}</dd>{{end}}
+      <dt>Sprint</dt><dd>{{.Issue.Sprint}}</dd>
+    </dl>
+    {{end}}
   </div>
-  {{if .SavedMessage}}
-  <p class="notice notice-ok" role="status">{{.SavedMessage}}</p>
-  {{end}}
-  {{if .Error}}
-  <p class="notice notice-err" role="alert">{{.Error}}</p>
-  {{end}}
   {{if .Issue}}
-  <h3 class="drawer-title">{{.Issue.Summary}}</h3>
-  <dl class="drawer-meta">
-    <dt>狀態</dt><dd>{{.Issue.Status}}</dd>
-    <dt>Epic</dt><dd>{{if .Issue.Epic}}{{.Issue.Epic}}{{else}}無{{end}}</dd>
-    <dt>負責人</dt><dd>{{.Issue.Assignee}}</dd>
-    <dt>優先級</dt><dd>{{.Issue.Priority}}</dd>
-    {{if .Issue.Points}}<dt>點數</dt><dd>{{.Issue.Points}}</dd>{{end}}
-    <dt>Sprint</dt><dd>{{.Issue.Sprint}}</dd>
-  </dl>
+  <div class="drawer-body">
   {{if .Issue.HasRichFormat}}
   <p class="notice">此票包含富文字或進階格式，複雜內容請{{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">前往 Jira 原頁檢視與編輯<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}於 Jira 原頁檢視{{end}}。</p>
   {{end}}
@@ -131,5 +136,6 @@
   {{if .Issue.URL}}
   <p class="drawer-footer-link"><a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">在 Jira 原頁開啟 {{.Issue.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a></p>
   {{end}}
+  </div>
   {{end}}
 </div>
