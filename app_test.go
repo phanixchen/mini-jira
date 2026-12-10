@@ -3198,3 +3198,24 @@ func TestFullReuseAcceptanceJourney(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadDotEnvAndPort9001(t *testing.T) {
+	if port != "9001" || callbackURL != "http://localhost:9001/oauth/callback" {
+		t.Fatalf("expected port 9001, got port=%q callbackURL=%q", port, callbackURL)
+	}
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	content := "# comment\nATLASSIAN_CLIENT_ID=\"cid-from-file\"\nexport ATLASSIAN_CLIENT_SECRET='sec-from-file'\n"
+	if err := os.WriteFile(envPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ATLASSIAN_CLIENT_ID", "")
+	t.Setenv("ATLASSIAN_CLIENT_SECRET", "")
+	loadDotEnv(envPath)
+	if got := os.Getenv("ATLASSIAN_CLIENT_ID"); got != "cid-from-file" {
+		t.Fatalf("expected cid-from-file, got %q", got)
+	}
+	if got := os.Getenv("ATLASSIAN_CLIENT_SECRET"); got != "sec-from-file" {
+		t.Fatalf("expected sec-from-file, got %q", got)
+	}
+}

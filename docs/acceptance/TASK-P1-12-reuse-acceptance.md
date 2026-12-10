@@ -22,7 +22,7 @@
 > 本驗收**不設定未約定的 MB 門檻**，以同一瀏覽器、同一批候選票、相同操作階段記錄「Mini Jira 工作台」與「Jira 原生分頁」的實測記憶體用量。
 
 ### 前置準備
-1. 確認已於 Atlassian Developer Console 開通 [README.md](../../README.md) 所需 OAuth scopes，並以 `go run .` 啟動本機工作台（`http://localhost:3000`）。
+1. 確認已於 Atlassian Developer Console 開通 [README.md](../../README.md) 所需 OAuth scopes，並以 `go run .` 啟動本機工作台（`http://localhost:9001`）。
 2. 準備同一批候選票（建議 50～100 張）、對應的常用 Filter／JQL 捷徑與一個進行中的目標 Sprint。
 3. 使用**同一個瀏覽器**（例如 Chrome 或 Edge），開啟瀏覽器內建工作管理員（Windows：`Shift + Esc`）觀察「記憶體使用量（Memory footprint）」。
 

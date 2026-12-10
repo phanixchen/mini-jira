@@ -22,7 +22,7 @@ import (
 //go:embed views
 var pages embed.FS
 
-const port = "3000"
+const port = "9001"
 const baseURL = "http://localhost:" + port
 const callbackPath = "/oauth/callback"
 const callbackURL = baseURL + callbackPath
