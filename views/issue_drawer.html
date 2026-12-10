@@ -224,7 +224,7 @@
                 {{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁" aria-label="在 Jira 原頁開啟 {{.Key}}"><svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a><button type="button" class="copy-jira-link" data-copy-url="{{.URL}}" title="複製 Jira 連結" aria-label="複製 {{.Key}} 的 Jira 連結"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button>{{end}}
               </span>
               {{if .Summary}}<span class="drawer-link-summary summary-with-icon">{{template "issue_type_icon" .TypeBadge}}<span>{{.Summary}}</span></span>{{end}}
-              {{if or .Status .Assignee}}<span class="drawer-link-status">{{if .Status}}（{{.Status}}{{if .Assignee}} · {{.Assignee}}{{end}}）{{else}}（{{.Assignee}}）{{end}}</span>{{end}}
+              <span class="drawer-link-status">{{if .Status}}狀態：{{.Status}}{{end}}{{if .Assignee}}{{if .Status}} · {{end}}{{.Assignee}}{{end}}{{if .Updated}}{{if or .Status .Assignee}} · {{end}}更新：{{.Updated}}{{end}}</span>
             </div>
           </div>
         </li>

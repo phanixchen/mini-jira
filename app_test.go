@@ -4114,8 +4114,8 @@ func TestEpicIssueDisplaysChildIssuesSeparatelyFromLinkedIssues(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			if strings.Contains(req.JQL, `parent = "ALP-10"`) {
 				fmt.Fprint(w, `{"isLast":true,"issues":[
-					{"key":"ALP-11","fields":{"summary":"Build cart UI","issuetype":{"name":"Story"},"status":{"name":"In Progress"},"assignee":{"displayName":"Alice"}}},
-					{"key":"ALP-12","fields":{"summary":"Fix tax rounding","issuetype":{"name":"Bug"},"status":{"name":"To Do"},"assignee":null}}
+					{"key":"ALP-11","fields":{"summary":"Build cart UI","issuetype":{"name":"Story"},"status":{"name":"In Progress"},"assignee":{"displayName":"Alice"},"updated":"2026-12-10T05:05:12.000+0000"}},
+					{"key":"ALP-12","fields":{"summary":"Fix tax rounding","issuetype":{"name":"Bug"},"status":{"name":"To Do"},"assignee":null,"updated":"2026-12-09T10:00:00.000+0000"}}
 				]}`)
 				return
 			}
@@ -4142,8 +4142,8 @@ func TestEpicIssueDisplaysChildIssuesSeparatelyFromLinkedIssues(t *testing.T) {
 	}
 	drawerHTML := readBody(t, resp)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(drawerHTML, "Epic 內的所有票券（2）") || !strings.Contains(drawerHTML, `data-epic-child-key="ALP-11"`) || !strings.Contains(drawerHTML, "Build cart UI") || !strings.Contains(drawerHTML, "Alice") || !strings.Contains(drawerHTML, `data-epic-child-key="ALP-12"`) || !strings.Contains(drawerHTML, "未指派") || !strings.Contains(drawerHTML, "目前沒有關聯票券") {
-		t.Fatalf("expected dedicated Epic children section separate from Linked Issues, got %d:\n%s", resp.StatusCode, drawerHTML)
+	if resp.StatusCode != 200 || !strings.Contains(drawerHTML, "Epic 內的所有票券（2）") || !strings.Contains(drawerHTML, `data-epic-child-key="ALP-11"`) || !strings.Contains(drawerHTML, "Build cart UI") || !strings.Contains(drawerHTML, "狀態：In Progress") || !strings.Contains(drawerHTML, "更新：2026-12-") || !strings.Contains(drawerHTML, "Alice") || !strings.Contains(drawerHTML, `data-epic-child-key="ALP-12"`) || !strings.Contains(drawerHTML, "未指派") || !strings.Contains(drawerHTML, "目前沒有關聯票券") {
+		t.Fatalf("expected dedicated Epic children section with status & updated date, got %d:\n%s", resp.StatusCode, drawerHTML)
 	}
 
 	// Standalone Epic page opens child issues in new standalone tabs

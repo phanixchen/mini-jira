@@ -188,6 +188,7 @@ type epicChildIssue struct {
 	TypeBadge issueTypeBadge
 	Status    string
 	Assignee  string
+	Updated   string
 	URL       string
 }
 
@@ -1533,7 +1534,7 @@ func (p provider) epicChildIssues(ctx context.Context, token, siteID, siteURL, p
 		body := map[string]any{
 			"jql":        jql,
 			"maxResults": 100,
-			"fields":     []string{"summary", "status", "assignee", "issuetype"},
+			"fields":     []string{"summary", "status", "assignee", "issuetype", "updated"},
 		}
 		var res struct {
 			Issues []struct {
@@ -1555,12 +1556,14 @@ func (p provider) epicChildIssues(ctx context.Context, token, siteID, siteURL, p
 			if assignee == "" {
 				assignee = "未指派"
 			}
+			updated, _ := formatJiraUpdated(iss.Fields["updated"])
 			out = append(out, epicChildIssue{
 				Key:       iss.Key,
 				Summary:   summary,
 				TypeBadge: makeIssueTypeBadge(nestedString(iss.Fields, "issuetype", "name")),
 				Status:    status,
 				Assignee:  assignee,
+				Updated:   updated,
 				URL:       jiraURL(siteURL, "/browse/"+url.PathEscape(iss.Key)),
 			})
 		}
