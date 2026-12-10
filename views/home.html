@@ -4,132 +4,939 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mini Jira</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
-    body { margin: 1.5rem auto; padding: 0 1.25rem; max-width: 96vw; font: 1rem/1.6 system-ui, sans-serif; color: #202e38; }
-    a { color: #174e81; }
-    .app-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; border-bottom: 1px solid #d0d7de; padding-bottom: 0.75rem; margin-bottom: 1.25rem; }
-    .app-header h1 { margin: 0; font-size: 1.5rem; }
-    .main-nav { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
-    .nav-tab { text-decoration: none; padding: 0.4rem 0.9rem; border-radius: 6px; border: 1px solid transparent; color: #24292f; font-weight: 600; }
-    .nav-tab:hover { background: #f6f8fa; }
-    .nav-tab.active { background: #ddf4ff; border-color: #54aeff; color: #0969da; }
-    .btn-primary { display: inline-block; text-decoration: none; background: #0969da; color: #fff; border: 1px solid #0969da; border-radius: 6px; padding: 0.4rem 0.9rem; font-size: 0.95rem; font-weight: 600; cursor: pointer; }
-    .btn-primary:hover { background: #0860ca; }
-    .scope-bar { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 1.5rem; }
-    .scope-bar form { display: flex; gap: 0.5rem; align-items: end; }
-    .scope-bar label { display: flex; flex-direction: column; font-size: 0.875rem; font-weight: 600; }
-    .scope-summary { margin: 0 0 1rem; font-weight: 600; }
-    .modal-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(15, 23, 42, 0.48); display: flex; align-items: center; justify-content: center; padding: 1.25rem; box-sizing: border-box; }
-    .modal-backdrop.is-hidden { display: none; }
-    .modal-card { width: min(38rem, 96vw); max-height: 90vh; overflow-y: auto; background: #fff; border: 1px solid #d0d7de; border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,0.22); padding: 1.25rem 1.5rem; box-sizing: border-box; }
-    .modal-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; }
-    .modal-header h2 { margin: 0; font-size: 1.25rem; }
-    .modal-close { background: transparent; border: 1px solid #d0d7de; border-radius: 4px; padding: 0.2rem 0.55rem; cursor: pointer; font-size: 1rem; line-height: 1.2; }
-    .modal-card .create-modal-form { display: flex; flex-direction: column; gap: 0.75rem; }
-    .modal-card label { display: flex; flex-direction: column; font-size: 0.875rem; font-weight: 600; gap: 0.25rem; }
-    .modal-card .issue-type-form { display: flex; flex-direction: row; gap: 0.5rem; align-items: end; margin-bottom: 1rem; }
-    .modal-footer { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.25rem; }
-    .notice { padding: 0.75rem; border-radius: 4px; margin-bottom: 1rem; }
-    .notice-ok { background: #dafbe1; border: 1px solid #4ac26b; }
-    .notice-err { background: #ffebe9; border: 1px solid #ff8182; }
-    .sprint-board { padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 1.5rem; }
-    .board-header { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; margin-bottom: 1rem; }
-    .header-actions { display: flex; gap: 0.75rem; align-items: center; }
-    .board-columns { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 0.75rem; align-items: flex-start; padding-bottom: 0.5rem; }
-    .board-column { flex: 0 0 16rem; min-width: 16rem; background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: 0.75rem; }
-    .board-column h3 { margin: 0 0 0.5rem; font-size: 0.95rem; display: flex; justify-content: space-between; align-items: center; }
-    .board-column-count { font-size: 0.8rem; font-weight: 400; color: #57606a; }
-    .assignee-filter { position: relative; display: inline-block; }
-    .assignee-filter summary { list-style: none; cursor: pointer; padding: 0.3rem 0.65rem; border: 1px solid #d0d7de; border-radius: 4px; background: #fff; font-size: 0.875rem; user-select: none; }
+    :root {
+      --bg: #f6f8fa;
+      --surface: #ffffff;
+      --surface-subtle: #edf1f5;
+      --surface-hover: #f2f5f9;
+      --border: #dde3ec;
+      --border-strong: #c5cedb;
+      --ink: #111827;
+      --ink-muted: #526071;
+      --accent: #1d5bd6;
+      --accent-hover: #1648ad;
+      --accent-soft: #eaf1ff;
+      --ok-bg: #edf9f2;
+      --ok-border: #9adab4;
+      --ok-ink: #146c43;
+      --err-bg: #fff2f2;
+      --err-border: #f5b5b8;
+      --err-ink: #b4232c;
+      --font-sans: "Inter", "Noto Sans TC", system-ui, -apple-system, sans-serif;
+      --text-heading: 1.125rem;
+      --text-body: 0.9375rem;
+      --text-sm: 0.8125rem;
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.09);
+      --shadow-lg: 0 18px 48px rgba(15, 23, 42, 0.16);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+      transition: color 160ms var(--ease-out);
+    }
+    a:hover { color: var(--accent-hover); text-decoration: underline; }
+
+    h1, h2, h3, h4, p { margin: 0; }
+    h2 {
+      font-size: var(--text-heading);
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+    h3, h4 {
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    /* Form Controls */
+    input[type="text"],
+    input[type="number"],
+    select,
+    textarea {
+      font-family: inherit;
+      font-size: var(--text-body);
+      color: var(--ink);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 0.45rem 0.65rem;
+      line-height: 1.4;
+      transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
+    }
+    input[type="text"]:focus,
+    input[type="number"]:focus,
+    select:focus,
+    textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    textarea { resize: vertical; }
+
+    button,
+    .btn {
+      font-family: inherit;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--ink);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 0.45rem 0.8rem;
+      line-height: 1.35;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.35rem;
+      white-space: nowrap;
+      text-decoration: none;
+      transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out), color 160ms var(--ease-out);
+    }
+    button:hover,
+    .btn:hover {
+      background: var(--surface-hover);
+      border-color: #aeb9c9;
+      text-decoration: none;
+      color: var(--ink);
+    }
+    button:focus-visible,
+    .btn:focus-visible,
+    a:focus-visible,
+    summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+      color: #ffffff;
+    }
+
+    .btn-quiet {
+      background: transparent;
+      border-color: transparent;
+      color: var(--ink-muted);
+    }
+    .btn-quiet:hover {
+      background: var(--surface-subtle);
+      border-color: transparent;
+      color: var(--ink);
+    }
+
+    /* Sticky Top Navigation */
+    .app-header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .app-header-inner {
+      max-width: 1680px;
+      margin: 0 auto;
+      padding: 0.65rem 1.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1.25rem;
+    }
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 1.5rem;
+      min-width: 0;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.55rem;
+      color: var(--ink);
+      text-decoration: none;
+      flex-shrink: 0;
+    }
+    .brand:hover { color: var(--ink); text-decoration: none; }
+    .brand h1 {
+      font-size: 1.2rem;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1;
+    }
+    .brand-mark {
+      width: 1.35rem;
+      height: 1.35rem;
+      display: block;
+      color: var(--accent);
+    }
+
+    /* Connected Segmented Navigation */
+    .main-nav {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.2rem;
+      padding: 0.2rem;
+      background: var(--surface-subtle);
+      border-radius: var(--radius-md);
+    }
+    .nav-tab {
+      padding: 0.35rem 0.85rem;
+      border-radius: var(--radius-sm);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--ink-muted);
+      text-decoration: none;
+      transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
+    }
+    .nav-tab:hover {
+      color: var(--ink);
+      text-decoration: none;
+    }
+    .nav-tab.active {
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+    }
+
+    /* Scope Toolbar */
+    .scope-strip {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .scope-strip-inner {
+      max-width: 1680px;
+      margin: 0 auto;
+      padding: 0.65rem 1.5rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1.5rem;
+    }
+    .scope-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem 1.25rem;
+    }
+    .scope-bar form {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+    .scope-bar label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+    .scope-bar select {
+      font-size: var(--text-sm);
+      padding: 0.32rem 0.55rem;
+      max-width: 14rem;
+    }
+    .scope-bar button {
+      padding: 0.32rem 0.65rem;
+    }
+    .scope-summary {
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+    }
+    .scope-summary strong {
+      color: var(--ink);
+      font-weight: 500;
+    }
+
+    /* Workspace Container */
+    .workspace {
+      max-width: 1680px;
+      margin: 0 auto;
+      padding: 1.5rem;
+    }
+
+    /* Notices */
+    .notice {
+      padding: 0.7rem 0.95rem;
+      border-radius: var(--radius-sm);
+      margin-bottom: 1rem;
+      font-size: var(--text-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+    }
+    .notice-ok {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok-ink);
+    }
+    .notice-err {
+      background: var(--err-bg);
+      border-color: var(--err-border);
+      color: var(--err-ink);
+    }
+    .notice p + p,
+    .notice p + div,
+    .notice p + form {
+      margin-top: 0.5rem;
+    }
+
+    .empty-state {
+      padding: 2.5rem 1rem;
+      color: var(--ink-muted);
+      font-size: var(--text-body);
+    }
+
+    /* Signed-Out Workbench Entry */
+    .signin-panel {
+      max-width: 26rem;
+      margin: 12vh auto 0;
+      padding: 2rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+    .signin-panel p {
+      color: var(--ink-muted);
+      max-width: 65ch;
+    }
+
+    /* Section Header */
+    .board-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1rem;
+      margin-bottom: 1.1rem;
+    }
+    .board-title-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.6rem;
+    }
+    .board-subtitle {
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+      font-weight: 500;
+    }
+    .header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.6rem;
+    }
+    .sprint-picker {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+    }
+    .sprint-picker label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+
+    /* Assignee Multi-Select Filter */
+    .assignee-filter {
+      position: relative;
+      display: inline-block;
+    }
+    .assignee-filter summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 0.42rem 0.75rem;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--ink);
+      user-select: none;
+      transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out);
+    }
+    .assignee-filter summary:hover {
+      background: var(--surface-hover);
+      border-color: #aeb9c9;
+    }
     .assignee-filter summary::-webkit-details-marker { display: none; }
-    .assignee-filter-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 13rem; max-height: 18rem; overflow-y: auto; background: #fff; border: 1px solid #d0d7de; border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.12); padding: 0.5rem 0.75rem; display: flex; flex-direction: column; gap: 0.35rem; }
-    .assignee-filter-menu label { display: flex; flex-direction: row; align-items: center; gap: 0.45rem; font-size: 0.875rem; font-weight: 400; cursor: pointer; }
-    .assignee-filter-actions { border-top: 1px solid #d0d7de; padding-top: 0.4rem; margin-top: 0.2rem; display: flex; justify-content: flex-end; }
-    .board-card { background: #fff; border: 1px solid #d0d7de; border-radius: 4px; padding: 0.5rem 0.75rem; margin-top: 0.5rem; }
-    .board-card-meta { font-size: 0.85rem; color: #57606a; margin-top: 0.25rem; }
-    .issue-search { padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 1.5rem; }
-    .search-forms { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; margin-bottom: 1rem; }
-    .search-forms form { display: flex; gap: 0.5rem; align-items: end; }
-    .search-table { width: 100%; border-collapse: collapse; margin-top: 0.75rem; }
-    .search-table th, .search-table td { text-align: left; padding: 0.5rem; border-bottom: 1px solid #d0d7de; }
-    .issue-drawer { position: fixed; top: 0; right: 0; width: min(28rem, 92vw); height: 100vh; overflow-y: auto; background: #fff; border-left: 1px solid #d0d7de; box-shadow: -4px 0 16px rgba(0,0,0,0.08); padding: 1.25rem; box-sizing: border-box; }
+    .assignee-filter-menu {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 6px);
+      z-index: 25;
+      min-width: 14rem;
+      max-height: 19rem;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-md);
+      padding: 0.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.15rem;
+    }
+    .assignee-filter-menu label {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.35rem 0.5rem;
+      border-radius: var(--radius-sm);
+      font-size: var(--text-sm);
+      color: var(--ink);
+      cursor: pointer;
+      transition: background-color 140ms var(--ease-out);
+    }
+    .assignee-filter-menu label:hover { background: var(--surface-hover); }
+    .assignee-filter-actions {
+      border-top: 1px solid var(--border);
+      padding-top: 0.45rem;
+      margin-top: 0.3rem;
+      display: flex;
+      justify-content: flex-end;
+    }
+
+    /* Sprint Board Single-Row Columns */
+    .board-columns {
+      display: flex;
+      flex-wrap: nowrap; overflow-x: auto;
+      gap: 0.85rem;
+      align-items: flex-start;
+      padding-bottom: 0.75rem;
+    }
+    .board-column {
+      flex: 0 0 17.5rem;
+      min-width: 17.5rem;
+      background: var(--surface-subtle);
+      border-radius: var(--radius-md);
+      padding: 0.75rem;
+    }
+    .board-column h3 {
+      margin: 0 0 0.6rem;
+      padding: 0 0.15rem;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .board-column-count {
+      font-variant-numeric: tabular-nums;
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+    .board-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.7rem 0.8rem;
+      margin-top: 0.5rem;
+      box-shadow: var(--shadow-sm);
+      transition: border-color 160ms var(--ease-out), transform 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
+    }
+    .board-card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
+    }
+    .board-card-key {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 0.2rem;
+    }
+    .board-card-summary {
+      font-size: var(--text-body);
+      color: var(--ink);
+      line-height: 1.45;
+      word-break: break-word;
+    }
+    .board-card-meta {
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+      margin-top: 0.5rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem 0.6rem;
+    }
+
+    /* Search Workbench */
+    .issue-search {
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+    .workbench-block {
+      padding-top: 1.15rem;
+      border-top: 1px solid var(--border);
+    }
+    .workbench-block:first-of-type {
+      padding-top: 0;
+      border-top: none;
+    }
+    .shortcuts-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.75rem;
+    }
+    .shortcut-run-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+    .shortcut-item {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 0.7rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+    .shortcut-edit-form {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      align-items: center;
+      margin-left: auto;
+    }
+    .shortcut-edit-form input {
+      font-size: var(--text-sm);
+      padding: 0.3rem 0.55rem;
+    }
+    .shortcut-create-details {
+      margin-top: 0.75rem;
+    }
+    .shortcut-create-details summary {
+      cursor: pointer;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--accent);
+      display: inline-block;
+      user-select: none;
+    }
+    .search-forms {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.85rem 1.25rem;
+      align-items: end;
+    }
+    .search-forms form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: end;
+    }
+    .search-forms label {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+    .results-meta {
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 0.65rem;
+    }
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+    .search-table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    .search-table th,
+    .search-table td {
+      text-align: left;
+      padding: 0.65rem 0.85rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    .search-table th {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-muted);
+      background: var(--bg);
+      white-space: nowrap;
+    }
+    .search-table tbody tr:last-child td { border-bottom: none; }
+    .search-table tbody tr {
+      transition: background-color 140ms var(--ease-out);
+    }
+    .search-table tbody tr:hover { background: var(--surface-hover); }
+    .search-table td:first-child {
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .search-table td:last-child {
+      white-space: nowrap;
+      text-align: right;
+    }
+    .search-table th:last-child { text-align: right; }
+
+    /* Popup Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(15, 23, 42, 0.42);
+      backdrop-filter: blur(2px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1.25rem;
+      opacity: 1;
+      transition: opacity 180ms var(--ease-out);
+    }
+    .modal-backdrop.is-hidden { display: none; }
+    .modal-card {
+      width: min(36rem, 96vw);
+      max-height: 90vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-lg);
+      padding: 1.35rem 1.5rem;
+      animation: modal-enter 180ms var(--ease-out);
+    }
+    @keyframes modal-enter {
+      from { opacity: 0; transform: translateY(8px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .modal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      padding-bottom: 0.85rem;
+      margin-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-close {
+      padding: 0.25rem 0.55rem;
+      border-color: transparent;
+      background: transparent;
+      color: var(--ink-muted);
+    }
+    .modal-close:hover {
+      background: var(--surface-subtle);
+      border-color: transparent;
+      color: var(--ink);
+    }
+    .modal-card .create-modal-form {
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+    }
+    .modal-card label {
+      display: flex;
+      flex-direction: column;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--ink-muted);
+      gap: 0.3rem;
+    }
+    .modal-card label.checkbox-label {
+      flex-direction: row;
+      align-items: center;
+      gap: 0.5rem;
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .modal-card .issue-type-form {
+      display: flex;
+      flex-direction: row;
+      gap: 0.5rem;
+      align-items: end;
+      margin-bottom: 1rem;
+      padding-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-hint {
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+    }
+    .modal-footer {
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+      justify-content: flex-end;
+      padding-top: 0.75rem;
+      margin-top: 0.25rem;
+      border-top: 1px solid var(--border);
+    }
+
+    /* Slide-over Issue Drawer */
+    .issue-drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      z-index: 45;
+      width: min(30rem, 94vw);
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      box-shadow: -8px 0 32px rgba(15, 23, 42, 0.1);
+      padding: 1.35rem 1.5rem;
+    }
     .issue-drawer:empty { display: none; }
-    .drawer-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; }
-    .drawer-meta { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.75rem; font-size: 0.9rem; }
-    .drawer-meta dt { font-weight: 600; color: #57606a; }
-    .drawer-meta dd { margin: 0; }
-    .drawer-desc { white-space: pre-wrap; font-family: inherit; background: #f6f8fa; padding: 0.75rem; border-radius: 4px; }
+    .drawer-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 0.85rem;
+      margin-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .drawer-key {
+      font-size: var(--text-body);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .drawer-title {
+      font-size: var(--text-heading);
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      margin-bottom: 0.85rem;
+    }
+    .drawer-meta {
+      display: grid;
+      grid-template-columns: 5.5rem 1fr;
+      gap: 0.35rem 0.75rem;
+      font-size: var(--text-sm);
+      padding: 0.85rem 0;
+      margin: 0 0 1rem;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+    .drawer-meta dt {
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+    .drawer-meta dd {
+      margin: 0;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+    .drawer-section {
+      padding: 0.85rem 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .drawer-section h4 {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-muted);
+      margin-bottom: 0.55rem;
+    }
+    .drawer-actions-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      align-items: center;
+    }
+    .drawer-edit-form {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+    .drawer-edit-form label {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+    .drawer-desc {
+      white-space: pre-wrap;
+      font-family: inherit;
+      font-size: var(--text-body);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      padding: 0.85rem;
+      border-radius: var(--radius-sm);
+      margin: 0;
+      max-width: 65ch;
+    }
+    .drawer-footer-link {
+      margin-top: 1rem;
+      font-size: var(--text-sm);
+    }
+
+    @media (max-width: 680px) {
+      .app-header-inner,
+      .scope-strip-inner,
+      .workspace {
+        padding-left: 1rem;
+        padding-right: 1rem;
+      }
+      .header-left { gap: 0.75rem; }
+      .board-column { flex: 0 0 16rem; min-width: 16rem; }
+      .shortcut-edit-form { margin-left: 0; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
   </style>
 </head>
 <body>
-  <main>
-    <header class="app-header">
-      <h1>Mini Jira</h1>
-      {{if .SignedIn}}
-      <nav class="main-nav" aria-label="主選單">
-        <a href="/" class="nav-tab{{if eq .ActiveTab "board"}} active{{end}}"{{if eq .ActiveTab "board"}} aria-current="page"{{end}}>Sprint 看板</a>
-        <a href="/search" class="nav-tab{{if eq .ActiveTab "search"}} active{{end}}"{{if eq .ActiveTab "search"}} aria-current="page"{{end}}>查詢目前專案</a>
+  <header class="app-header">
+    <div class="app-header-inner">
+      <div class="header-left">
+        <a href="/" class="brand">
+          <svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="3" y="3" width="8" height="8" rx="2" fill="currentColor"/>
+            <rect x="13" y="3" width="8" height="8" rx="2" fill="currentColor" opacity="0.35"/>
+            <rect x="3" y="13" width="8" height="8" rx="2" fill="currentColor" opacity="0.35"/>
+            <rect x="13" y="13" width="8" height="8" rx="2" fill="currentColor" opacity="0.7"/>
+          </svg>
+          <h1>Mini Jira</h1>
+        </a>
+        {{if .SignedIn}}
+        <nav class="main-nav" aria-label="主選單">
+          <a href="/" class="nav-tab{{if eq .ActiveTab "board"}} active{{end}}"{{if eq .ActiveTab "board"}} aria-current="page"{{end}}>Sprint 看板</a>
+          <a href="/search" class="nav-tab{{if eq .ActiveTab "search"}} active{{end}}"{{if eq .ActiveTab "search"}} aria-current="page"{{end}}>查詢目前專案</a>
+        </nav>
+        {{end}}
+      </div>
+      {{if and .SignedIn .CurrentProject}}
+      <a href="/issues/new?return_to={{.ActiveTab}}" class="btn btn-primary open-create-modal">＋ 開票</a>
+      {{end}}
+    </div>
+  </header>
+
+  {{if and .SignedIn .Sites}}
+  <div class="scope-strip">
+    <div class="scope-strip-inner">
+      <nav class="scope-bar" aria-label="工作範圍選擇">
+        <form method="post" action="/scope/site">
+          <input type="hidden" name="return_to" value="{{.ActiveTab}}">
+          <label>站台
+            <select name="site_id">
+              <option value="">選擇站台</option>
+              {{range .Sites}}
+              <option value="{{.ID}}"{{if and $.CurrentSite (eq $.CurrentSite.ID .ID)}} selected{{end}}>{{.Name}}</option>
+              {{end}}
+            </select>
+          </label>
+          <button type="submit">切換站台</button>
+        </form>
+        {{if .CurrentSite}}
+        <form method="post" action="/scope/project">
+          <input type="hidden" name="return_to" value="{{.ActiveTab}}">
+          <label>專案
+            <select name="project_id">
+              <option value="">選擇專案</option>
+              {{range .Projects}}
+              <option value="{{.ID}}"{{if and $.CurrentProject (eq $.CurrentProject.ID .ID)}} selected{{end}}>{{.Name}} ({{.Key}})</option>
+              {{end}}
+            </select>
+          </label>
+          <button type="submit">切換專案</button>
+        </form>
+        {{end}}
         {{if .CurrentProject}}
-        <a href="/issues/new?return_to={{.ActiveTab}}" class="btn-primary open-create-modal">＋ 開票</a>
+        <form method="post" action="/scope/board">
+          <input type="hidden" name="return_to" value="{{.ActiveTab}}">
+          <label>Scrum Board
+            <select name="board_id">
+              <option value="">選擇 Board</option>
+              {{range .Boards}}
+              <option value="{{.ID}}"{{if and $.CurrentBoard (eq $.CurrentBoard.ID .ID)}} selected{{end}}>{{.Name}}</option>
+              {{end}}
+            </select>
+          </label>
+          <button type="submit">切換 Board</button>
+        </form>
         {{end}}
       </nav>
-      {{end}}
-    </header>
-    {{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
+      <p class="scope-summary">
+        目前範圍：
+        <strong>{{if .CurrentSite}}{{.CurrentSite.Name}}{{else}}尚未選擇站台{{end}}</strong> /
+        <strong>{{if .CurrentProject}}{{.CurrentProject.Name}}{{else}}尚未選擇專案{{end}}</strong> /
+        <strong>{{if .CurrentBoard}}{{.CurrentBoard.Name}}{{else}}尚未選擇 Board{{end}}</strong>
+      </p>
+    </div>
+  </div>
+  {{end}}
+
+  <main class="workspace">
+    {{if .Message}}<p class="notice notice-err" role="alert">{{.Message}}</p>{{end}}
     {{if .SignedIn}}
     {{if .Sites}}
-    <p class="scope-summary">
-      目前範圍：
-      <span>{{if .CurrentSite}}{{.CurrentSite.Name}}{{else}}尚未選擇站台{{end}}</span> /
-      <span>{{if .CurrentProject}}{{.CurrentProject.Name}}{{else}}尚未選擇專案{{end}}</span> /
-      <span>{{if .CurrentBoard}}{{.CurrentBoard.Name}}{{else}}尚未選擇 Board{{end}}</span>
-    </p>
-    <nav class="scope-bar" aria-label="工作範圍選擇">
-      <form method="post" action="/scope/site">
-        <input type="hidden" name="return_to" value="{{.ActiveTab}}">
-        <label>站台
-          <select name="site_id">
-            <option value="">選擇站台</option>
-            {{range .Sites}}
-            <option value="{{.ID}}"{{if and $.CurrentSite (eq $.CurrentSite.ID .ID)}} selected{{end}}>{{.Name}}</option>
-            {{end}}
-          </select>
-        </label>
-        <button type="submit">切換站台</button>
-      </form>
-      {{if .CurrentSite}}
-      <form method="post" action="/scope/project">
-        <input type="hidden" name="return_to" value="{{.ActiveTab}}">
-        <label>專案
-          <select name="project_id">
-            <option value="">選擇專案</option>
-            {{range .Projects}}
-            <option value="{{.ID}}"{{if and $.CurrentProject (eq $.CurrentProject.ID .ID)}} selected{{end}}>{{.Name}} ({{.Key}})</option>
-            {{end}}
-          </select>
-        </label>
-        <button type="submit">切換專案</button>
-      </form>
-      {{end}}
-      {{if .CurrentProject}}
-      <form method="post" action="/scope/board">
-        <input type="hidden" name="return_to" value="{{.ActiveTab}}">
-        <label>Scrum Board
-          <select name="board_id">
-            <option value="">選擇 Board</option>
-            {{range .Boards}}
-            <option value="{{.ID}}"{{if and $.CurrentBoard (eq $.CurrentBoard.ID .ID)}} selected{{end}}>{{.Name}}</option>
-            {{end}}
-          </select>
-        </label>
-        <button type="submit">切換 Board</button>
-      </form>
-      {{end}}
-    </nav>
     {{if .PendingSwitch}}
     <div class="notice notice-err" role="alert">
       <p>側欄有未儲存的修改，確定要切換至「{{.PendingSwitch.TargetLabel}}」嗎？</p>
-      <div style="display: flex; gap: 0.5rem;">
+      <div class="drawer-actions-row">
         <form method="post" action="/scope/cancel-switch">
           <input type="hidden" name="return_to" value="{{.ActiveTab}}">
           <button type="submit">繼續編輯</button>
@@ -138,18 +945,21 @@
           <input type="hidden" name="return_to" value="{{.ActiveTab}}">
           <input type="hidden" name="{{.PendingSwitch.FieldName}}" value="{{.PendingSwitch.TargetID}}">
           <input type="hidden" name="discard_draft" value="1">
-          <button type="submit">捨棄修改並切換</button>
+          <button type="submit" class="btn-primary">捨棄修改並切換</button>
         </form>
       </div>
     </div>
     {{end}}
     {{if and .CurrentProject (not .CurrentBoard)}}
-    <p>已選擇專案，請選擇常用的 Scrum Board 以檢視看板與查詢。</p>
+    <p class="empty-state">已選擇專案，請選擇常用的 Scrum Board 以檢視看板與查詢。</p>
     {{end}}
     {{if .Board}}
     <section class="sprint-board" aria-label="Sprint 看板">
       <div class="board-header">
-        <h2>Sprint 看板{{if .CurrentSprint}} — {{.CurrentSprint.Name}}{{end}}</h2>
+        <div class="board-title-group">
+          <h2>Sprint 看板</h2>
+          {{if .CurrentSprint}}<span class="board-subtitle">{{.CurrentSprint.Name}}</span>{{end}}
+        </div>
         <div class="header-actions">
           {{if and .CurrentSprint .Board.Assignees}}
           <details class="assignee-filter" id="board-assignee-filter">
@@ -159,12 +969,12 @@
               <label><input type="checkbox" value="{{.}}" data-board-assignee-option> {{.}}</label>
               {{end}}
               <div class="assignee-filter-actions">
-                <button type="button" id="board-assignee-clear">清除篩選</button>
+                <button type="button" class="btn-quiet" id="board-assignee-clear">清除篩選</button>
               </div>
             </div>
           </details>
           {{end}}
-          <a href="/issues/new?create_from=board&return_to=board" class="open-create-modal">從看板開票</a>
+          <a href="/issues/new?create_from=board&return_to=board" class="btn open-create-modal">從看板開票</a>
           <form method="post" action="/board/reload">
             <button type="submit">重新載入看板</button>
           </form>
@@ -174,10 +984,10 @@
       <p class="notice notice-err" role="alert">{{.Board.Error}}</p>
       {{end}}
       {{if and .Board.Loaded (not .Board.Sprints)}}
-      <p>目前沒有進行中的 Sprint。</p>
+      <p class="empty-state">目前沒有進行中的 Sprint。</p>
       {{else if .Board.Sprints}}
       {{if gt (len .Board.Sprints) 1}}
-      <form method="post" action="/board/sprint" style="margin-bottom: 1rem;">
+      <form class="sprint-picker" method="post" action="/board/sprint">
         <label>目標 Sprint
           <select name="sprint_id">
             <option value="">選擇進行中的 Sprint</option>
@@ -189,7 +999,7 @@
         <button type="submit">切換 Sprint</button>
       </form>
       {{if not .CurrentSprint}}
-      <p>請選擇目標 Sprint 以檢視看板。</p>
+      <p class="empty-state">請選擇目標 Sprint 以檢視看板。</p>
       {{end}}
       {{end}}
       {{if .CurrentSprint}}
@@ -200,15 +1010,16 @@
           <h3><span>{{.Status}}</span><span class="board-column-count" data-column-count>{{len .Cards}}</span></h3>
           {{range .Cards}}
           <article class="board-card" data-assignee="{{.Assignee}}">
-            <div>{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Key}}</a>{{else}}<strong>{{.Key}}</strong>{{end}} {{.Summary}}</div>
-            <div class="board-card-meta">負責人：{{.Assignee}}{{if .Points}}｜點數：{{.Points}}{{end}}</div>
+            <div class="board-card-key">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Key}}</a>{{else}}<strong>{{.Key}}</strong>{{end}}</div>
+            <div class="board-card-summary">{{.Summary}}</div>
+            <div class="board-card-meta"><span>負責人：{{.Assignee}}</span>{{if .Points}}<span>點數：{{.Points}}</span>{{end}}</div>
           </article>
           {{end}}
         </div>
         {{end}}
       </div>
       {{else}}
-      <p>此 Sprint 目前沒有符合目前專案與 Board Filter 的卡片。</p>
+      <p class="empty-state">此 Sprint 目前沒有符合目前專案與 Board Filter 的卡片。</p>
       {{end}}
       {{end}}
       {{end}}
@@ -217,9 +1028,11 @@
     {{if .Search}}
     <section class="issue-search" aria-label="專案查詢">
       <div class="board-header">
-        <h2>查詢目前專案（{{.CurrentProject.Name}}）</h2>
+        <div class="board-title-group">
+          <h2>查詢目前專案（{{.CurrentProject.Name}}）</h2>
+        </div>
         <div class="header-actions">
-          <a href="/issues/new?create_from=list&return_to=search" class="open-create-modal">從清單開票</a>
+          <a href="/issues/new?create_from=list&return_to=search" class="btn open-create-modal">從清單開票</a>
           {{if .Search.Searched}}
           <form method="post" action="/search/reload">
             <button type="submit">重新查詢</button>
@@ -227,46 +1040,20 @@
           {{end}}
         </div>
       </div>
-      <div class="shortcuts-section" style="margin-bottom: 1rem;">
-        <h3>專案捷徑</h3>
-        {{if .Search.Shortcuts}}
-        <ul style="list-style: none; padding: 0; display: flex; flex-direction: column; gap: 0.5rem;">
-          {{range .Search.Shortcuts}}
-          <li style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center;">
-            <form method="post" action="/shortcuts/{{.ID}}/run" style="display: inline;">
-              <button type="submit">{{.Name}}</button>
-            </form>
-            <form method="post" action="/shortcuts/{{.ID}}/update" style="display: inline-flex; gap: 0.25rem; align-items: center;">
-              <input type="text" name="name" value="{{.Name}}" aria-label="捷徑名稱">
-              {{if eq .Type "jql"}}
-              <input type="text" name="jql" value="{{.JQL}}" size="30" aria-label="自訂 JQL">
-              {{end}}
-              <button type="submit">更新捷徑</button>
-            </form>
-          </li>
-          {{end}}
-        </ul>
-        {{else}}
-        <p>目前沒有已保存的捷徑。</p>
-        {{end}}
-        <div class="search-forms" style="margin-top: 0.5rem;">
-          <form method="post" action="/shortcuts">
-            <input type="hidden" name="type" value="jql">
-            <label>新 JQL 捷徑名稱
-              <input type="text" name="name" placeholder="例如：未指派">
-            </label>
+
+      <div class="workbench-block">
+        <div class="search-forms">
+          <form method="post" action="/search">
+            <input type="hidden" name="mode" value="jql">
             <label>JQL
-              <input type="text" name="jql" value="{{.Search.JQL}}" size="30">
+              <input type="text" name="jql" value="{{.Search.JQL}}" size="44" placeholder="例如：assignee is EMPTY ORDER BY updated DESC">
             </label>
-            <button type="submit">存成 JQL 捷徑</button>
+            <button type="submit" class="btn-primary">執行 JQL</button>
           </form>
           {{if .Search.Filters}}
-          <form method="post" action="/shortcuts">
-            <input type="hidden" name="type" value="filter">
-            <label>新 Filter 捷徑名稱
-              <input type="text" name="name" placeholder="例如：待辦清單">
-            </label>
-            <label>Filter
+          <form method="post" action="/search">
+            <input type="hidden" name="mode" value="filter">
+            <label>已存 Filter
               <select name="filter_id">
                 <option value="">選擇已存 Filter</option>
                 {{range .Search.Filters}}
@@ -274,77 +1061,132 @@
                 {{end}}
               </select>
             </label>
-            <button type="submit">存成 Filter 捷徑</button>
+            <button type="submit">執行 Filter</button>
           </form>
+          {{else if .Search.FiltersError}}
+          <p class="notice notice-err" role="alert">{{.Search.FiltersError}}</p>
+          {{else}}
+          <p class="modal-hint">目前沒有可用的已存 Filter。</p>
           {{end}}
         </div>
       </div>
-      <div class="search-forms">
-        <form method="post" action="/search">
-          <input type="hidden" name="mode" value="jql">
-          <label>JQL
-            <input type="text" name="jql" value="{{.Search.JQL}}" size="40" placeholder="例如：assignee is EMPTY ORDER BY updated DESC">
-          </label>
-          <button type="submit">執行 JQL</button>
-        </form>
-        {{if .Search.Filters}}
-        <form method="post" action="/search">
-          <input type="hidden" name="mode" value="filter">
-          <label>已存 Filter
-            <select name="filter_id">
-              <option value="">選擇已存 Filter</option>
-              {{range .Search.Filters}}
-              <option value="{{.ID}}"{{if eq $.Search.FilterID .ID}} selected{{end}}>{{.Name}}</option>
+
+      <div class="workbench-block shortcuts-section">
+        <div class="shortcuts-header">
+          <h3>專案捷徑</h3>
+        </div>
+        {{if .Search.Shortcuts}}
+        <ul class="shortcut-run-list">
+          {{range .Search.Shortcuts}}
+          <li class="shortcut-item">
+            <form method="post" action="/shortcuts/{{.ID}}/run">
+              <button type="submit">{{.Name}}</button>
+            </form>
+            <form class="shortcut-edit-form" method="post" action="/shortcuts/{{.ID}}/update">
+              <input type="text" name="name" value="{{.Name}}" aria-label="捷徑名稱">
+              {{if eq .Type "jql"}}
+              <input type="text" name="jql" value="{{.JQL}}" size="30" aria-label="自訂 JQL">
               {{end}}
-            </select>
-          </label>
-          <button type="submit">執行 Filter</button>
-        </form>
-        {{else if .Search.FiltersError}}
-        <p class="notice notice-err" role="alert">{{.Search.FiltersError}}</p>
+              <button type="submit" class="btn-quiet">更新捷徑</button>
+            </form>
+          </li>
+          {{end}}
+        </ul>
         {{else}}
-        <p>目前沒有可用的已存 Filter。</p>
+        <p class="modal-hint">目前沒有已保存的捷徑。</p>
         {{end}}
+        <details class="shortcut-create-details">
+          <summary>新增專案捷徑</summary>
+          <div class="search-forms" style="margin-top: 0.75rem;">
+            <form method="post" action="/shortcuts">
+              <input type="hidden" name="type" value="jql">
+              <label>新 JQL 捷徑名稱
+                <input type="text" name="name" placeholder="例如：未指派">
+              </label>
+              <label>JQL
+                <input type="text" name="jql" value="{{.Search.JQL}}" size="30">
+              </label>
+              <button type="submit">存成 JQL 捷徑</button>
+            </form>
+            {{if .Search.Filters}}
+            <form method="post" action="/shortcuts">
+              <input type="hidden" name="type" value="filter">
+              <label>新 Filter 捷徑名稱
+                <input type="text" name="name" placeholder="例如：待辦清單">
+              </label>
+              <label>Filter
+                <select name="filter_id">
+                  <option value="">選擇已存 Filter</option>
+                  {{range .Search.Filters}}
+                  <option value="{{.ID}}"{{if eq $.Search.FilterID .ID}} selected{{end}}>{{.Name}}</option>
+                  {{end}}
+                </select>
+              </label>
+              <button type="submit">存成 Filter 捷徑</button>
+            </form>
+            {{end}}
+          </div>
+        </details>
       </div>
+
       {{if .Search.Error}}
       <p class="notice notice-err" role="alert">{{.Search.Error}}</p>
       {{end}}
+
       {{if .Search.Searched}}
-      {{if .Search.Rows}}
-      <p>已載入 {{len .Search.Rows}} 筆{{if .Search.FilterName}}（Filter：{{.Search.FilterName}}）{{end}}</p>
-      <table class="search-table">
-        <thead>
-          <tr><th>Key</th><th>標題</th><th>狀態</th><th>負責人</th><th>Sprint</th><th>操作</th></tr>
-        </thead>
-        <tbody>
-          {{range .Search.Rows}}
-          <tr data-row-key="{{.Key}}">
-            <td>{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Key}}</a>{{else}}{{.Key}}{{end}}</td>
-            <td data-col="summary">{{.Summary}}</td>
-            <td data-col="status">{{.Status}}</td>
-            <td data-col="assignee">{{.Assignee}}</td>
-            <td data-col="sprint">{{.Sprint}}</td>
-            <td><a href="/issues/{{.Key}}" class="open-drawer" data-issue-key="{{.Key}}">查看</a></td>
-          </tr>
-          {{end}}
-        </tbody>
-      </table>
-      {{if .Search.HasMore}}
-      <form method="post" action="/search/more" style="margin-top: 0.75rem;">
-        <button type="submit">載入更多</button>
-      </form>
-      {{end}}
-      {{else}}
-      <p>查無符合條件的票。</p>
-      {{end}}
+      <div class="workbench-block">
+        {{if .Search.Rows}}
+        <p class="results-meta">已載入 {{len .Search.Rows}} 筆{{if .Search.FilterName}}（Filter：{{.Search.FilterName}}）{{end}}</p>
+        <div class="table-wrap">
+          <table class="search-table">
+            <thead>
+              <tr><th>Key</th><th>標題</th><th>狀態</th><th>負責人</th><th>Sprint</th><th>操作</th></tr>
+            </thead>
+            <tbody>
+              {{range .Search.Rows}}
+              <tr data-row-key="{{.Key}}">
+                <td>{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Key}}</a>{{else}}{{.Key}}{{end}}</td>
+                <td data-col="summary">{{.Summary}}</td>
+                <td data-col="status">{{.Status}}</td>
+                <td data-col="assignee">{{.Assignee}}</td>
+                <td data-col="sprint">{{.Sprint}}</td>
+                <td><a href="/issues/{{.Key}}" class="open-drawer" data-issue-key="{{.Key}}">查看</a></td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        {{if .Search.HasMore}}
+        <form method="post" action="/search/more" style="margin-top: 0.85rem;">
+          <button type="submit">載入更多</button>
+        </form>
+        {{end}}
+        {{else}}
+        <p class="empty-state">查無符合條件的票。</p>
+        {{end}}
+      </div>
       {{end}}
     </section>
     {{end}}
-    {{else}}<p>沒有可用的 Jira 站台。</p><a href="/login">重新授權</a>{{end}}
-    {{else}}<a href="/login">以 Atlassian 帳號登入</a>{{end}}
+    {{else}}
+    <div class="signin-panel">
+      <h2>沒有可用的 Jira 站台</h2>
+      <p>目前授權的 Atlassian 帳號沒有可讀取的 Jira 站台，請重新授權並確認站台權限。</p>
+      <div><a href="/login" class="btn btn-primary">重新授權</a></div>
+    </div>
+    {{end}}
+    {{else}}
+    <div class="signin-panel">
+      <h2>輕量 Jira 工作台</h2>
+      <p>在單一分頁檢視 Sprint 看板、執行專案查詢並快速開票與排程。</p>
+      <div><a href="/login" class="btn btn-primary">以 Atlassian 帳號登入</a></div>
+    </div>
+    {{end}}
   </main>
+
   <div id="create-issue-modal" class="modal-backdrop{{if not .CreateModalOpen}} is-hidden{{end}}">{{if .CreateModalOpen}}{{template "create_modal" .CreateForm}}{{end}}</div>
   <aside id="issue-drawer" class="issue-drawer">{{if .Drawer}}{{template "issue_drawer" .Drawer}}{{end}}</aside>
+
   <script>
     (function () {
       var filterDetails = document.getElementById("board-assignee-filter");
@@ -391,7 +1233,7 @@
         };
         var openCreateModal = function (url) {
           createModal.classList.remove("is-hidden");
-          createModal.innerHTML = '<div class="modal-card"><p>載入開票表單中…</p></div>';
+          createModal.innerHTML = '<div class="modal-card"><p class="modal-hint">載入開票表單中…</p></div>';
           fetch(url, { headers: { "X-Mini-Jira-Modal": "1" } })
             .then(function (r) { return r.text(); })
             .then(function (html) { createModal.innerHTML = html; })

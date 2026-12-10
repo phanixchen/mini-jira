@@ -923,13 +923,22 @@ func restoreSiteScope(ctx context.Context, p provider, prefs *prefStore, account
 	return sc, nil, nil
 }
 
-func newApp(p provider, dataDir string) *fiber.App {
+func newViewsEngine() *html.Engine {
+	if os.Getenv("DEV_RELOAD") == "1" {
+		engine := html.New("./views", ".html")
+		engine.Reload(true)
+		return engine
+	}
 	views, err := fs.Sub(pages, "views")
 	if err != nil {
 		panic(err)
 	}
+	return html.NewFileSystem(http.FS(views), ".html")
+}
+
+func newApp(p provider, dataDir string) *fiber.App {
 	app := fiber.New(fiber.Config{
-		Views:     html.NewFileSystem(http.FS(views), ".html"),
+		Views:     newViewsEngine(),
 		Immutable: true,
 	})
 	store := sessions{entries: make(map[string]session)}

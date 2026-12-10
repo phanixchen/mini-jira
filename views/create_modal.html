@@ -5,7 +5,7 @@
   </div>
   {{if and .CreatedKey (not .PendingRetry)}}
   <p class="notice notice-ok" role="status">
-    已建立 <strong>{{.CreatedKey}}</strong>{{if .CreatedSprintName}}並加入 Sprint：<strong>{{.CreatedSprintName}}</strong>{{end}}{{if .PriorityWarning}}（{{.PriorityWarning}}）{{end}}{{if .CreatedURL}} — <a href="{{.CreatedURL}}" target="_blank" rel="noopener">開啟 Jira 原頁</a>{{end}}
+    已建立 <strong>{{.CreatedKey}}</strong>{{if .CreatedSprintName}}並加入 Sprint：<strong>{{.CreatedSprintName}}</strong>{{end}}{{if .PriorityWarning}}（{{.PriorityWarning}}）{{end}}{{if .CreatedURL}} · <a href="{{.CreatedURL}}" target="_blank" rel="noopener">開啟 Jira 原頁</a>{{end}}
   </p>
   {{end}}
   {{if .PendingRetry}}
@@ -52,12 +52,12 @@
     {{if .ReturnTo}}<input type="hidden" name="return_to" value="{{.ReturnTo}}">{{end}}
     {{if .TargetSprint}}
     <input type="hidden" name="sprint_id" value="{{.TargetSprint.ID}}">
-    <label style="flex-direction: row; align-items: center; gap: 0.5rem;">
+    <label class="checkbox-label">
       <input type="checkbox" name="add_to_sprint" value="1"{{if .AddToSprint}} checked{{end}}>
       加入目標 Sprint：{{.TargetSprint.Name}}
     </label>
     {{else}}
-    <p style="font-size: 0.85rem; color: #57606a; margin: 0;">目前無目標 Sprint，將建立未排入 Sprint 的票。</p>
+    <p class="modal-hint">目前無目標 Sprint，將建立未排入 Sprint 的票。</p>
     {{end}}
     {{if .HasSummary}}
     <label>標題
@@ -95,8 +95,8 @@
     </label>
     {{end}}
     <div class="modal-footer">
+      <button type="button" class="btn-quiet" data-close-modal>關閉</button>
       <button type="submit" class="btn-primary">建立 Issue</button>
-      <button type="button" data-close-modal>關閉</button>
     </div>
   </form>
   {{end}}
