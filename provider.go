@@ -998,6 +998,18 @@ func scopeJQLToProject(projectID, rawJQL string) string {
 	return fmt.Sprintf("project = %s AND (%s) %s", projectID, filterPart, orderPart)
 }
 
+func sortIssueSprintsDesc(sprints []issueSprint) {
+	slices.SortStableFunc(sprints, func(a, b issueSprint) int {
+		if a.ID != b.ID {
+			if a.ID > b.ID {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(b.Name, a.Name)
+	})
+}
+
 func extractSprints(raw any) []issueSprint {
 	var out []issueSprint
 	addOne := func(m map[string]any) {
@@ -1022,6 +1034,7 @@ func extractSprints(raw any) []issueSprint {
 	case map[string]any:
 		addOne(v)
 	}
+	sortIssueSprintsDesc(out)
 	return out
 }
 

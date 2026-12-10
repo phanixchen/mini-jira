@@ -3982,6 +3982,9 @@ func TestIssueDrawerExpandSprintsAndClearAllSprints(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(drawerHTML, "共 2 個") || !strings.Contains(drawerHTML, "Sprint 49") || !strings.Contains(drawerHTML, "已結束") || !strings.Contains(drawerHTML, "Sprint 51") || !strings.Contains(drawerHTML, "進行中") || !strings.Contains(drawerHTML, "移出進行中／未來 Sprint") {
 		t.Fatalf("expected expandable sprints list and clear button, got %d:\n%s", resp.StatusCode, drawerHTML)
 	}
+	if listStart := strings.Index(drawerHTML, `class="drawer-sprint-list"`); listStart < 0 || strings.Index(drawerHTML[listStart:], "Sprint 51") > strings.Index(drawerHTML[listStart:], "Sprint 49") {
+		t.Fatalf("expected sprints sorted newest-to-oldest (Sprint 51 before Sprint 49), got:\n%s", drawerHTML)
+	}
 
 	// 2. Clear active/future Sprints -> sends customfield_10020=null, removes Sprint 51, honestly keeps closed Sprint 49
 	clrReq := httptest.NewRequest(http.MethodPost, "/issues/ALP-1/sprint/clear", strings.NewReader(url.Values{

@@ -1760,6 +1760,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 					Name:  dv.TargetSprint.Name,
 					State: dv.TargetSprint.State,
 				})
+				sortIssueSprintsDesc(dv.Issue.Sprints)
 			}
 			dv.HasRemovableSprint = hasRemovableSprint(dv.Issue.Sprints)
 			dv.SavedMessage = "已加入 Sprint：" + dv.TargetSprint.Name + "。"
@@ -1785,7 +1786,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 				dv.Issue.Sprint = "未排入"
 				dv.SavedMessage = "已移出 Sprint 並回到 Backlog。"
 			} else {
-				dv.Issue.Sprint = remaining[len(remaining)-1].Name
+				dv.Issue.Sprint = remaining[0].Name
 				dv.SavedMessage = "已移出進行中／未來 Sprint（已結束的歷史 Sprint 由 Jira 保留無法移除）。"
 			}
 			return commitDrawer(dv)
