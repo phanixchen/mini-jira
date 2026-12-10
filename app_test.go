@@ -2914,3 +2914,256 @@ func TestCreateIssueWithZeroAndTwoActiveSprints(t *testing.T) {
 		t.Fatalf("expected ALP-72 added to Sprint 52, status=%d adds=%v", resp.StatusCode, sprint52Adds)
 	}
 }
+
+func TestFullReuseAcceptanceJourney(t *testing.T) {
+	// Stateful fake Jira simulating a complete single-tab reuse workflow on ALP-83
+	type fakeIssue struct {
+		key         string
+		summary     string
+		status      string
+		assigneeID  string
+		assignee    string
+		priorityID  string
+		priority    string
+		points      float64
+		inSprint51  bool
+		hasRichDesc bool
+	}
+	issues := map[string]*fakeIssue{
+		"ALP-1": {
+			key: "ALP-1", summary: "Existing Sprint Card", status: "In Progress",
+			assigneeID: "u-2", assignee: "Bob", priorityID: "3", priority: "Medium",
+			points: 2, inSprint51: true,
+		},
+		"ALP-83": {
+			key: "ALP-83", summary: "Pre-created Automation Ticket", status: "To Do",
+			priorityID: "3", priority: "Medium", points: 1, inSprint51: false, hasRichDesc: true,
+		},
+	}
+	searchCalls := 0
+	var lastPutFields map[string]any
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-accept","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-pm"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/configuration":
+			fmt.Fprint(w, `{"estimation":{"type":"field","field":{"fieldId":"customfield_10016","displayName":"Story Points"}}}`)
+		case "/ex/jira/site-a/rest/api/3/field":
+			fmt.Fprint(w, `[{"id":"customfield_10020","name":"Sprint","schema":{"custom":"com.pyxis.greenhopper.jira:gh-sprint"}}]`)
+		case "/ex/jira/site-a/rest/api/3/user/assignable/search":
+			fmt.Fprint(w, `[{"accountId":"u-1","displayName":"Alice"},{"accountId":"u-2","displayName":"Bob"}]`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			var boardIssues []map[string]any
+			for _, k := range []string{"ALP-1", "ALP-83"} {
+				it := issues[k]
+				if !it.inSprint51 {
+					continue
+				}
+				fields := map[string]any{
+					"summary":           it.summary,
+					"status":            map[string]any{"name": it.status},
+					"project":           map[string]any{"id": "100"},
+					"customfield_10016": it.points,
+				}
+				if it.assignee != "" {
+					fields["assignee"] = map[string]any{"accountId": it.assigneeID, "displayName": it.assignee}
+				}
+				boardIssues = append(boardIssues, map[string]any{"key": it.key, "fields": fields})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total": len(boardIssues), "issues": boardIssues})
+		case "/ex/jira/site-a/rest/api/3/search/jql":
+			searchCalls++
+			it := issues["ALP-83"]
+			fields := map[string]any{
+				"summary": it.summary,
+				"status":  map[string]any{"name": it.status},
+				"project": map[string]any{"id": "100"},
+			}
+			if it.assignee != "" {
+				fields["assignee"] = map[string]any{"displayName": it.assignee}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"isLast": true,
+				"issues": []map[string]any{{"key": it.key, "fields": fields}},
+			})
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-83/editmeta":
+			fmt.Fprint(w, `{"fields":{
+				"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}},
+				"description":{"name":"Description","schema":{"type":"doc","system":"description"}},
+				"assignee":{"name":"Assignee","schema":{"type":"user","system":"assignee"}},
+				"priority":{"name":"Priority","schema":{"type":"priority","system":"priority"},"allowedValues":[{"id":"2","name":"High"},{"id":"3","name":"Medium"}]},
+				"customfield_10016":{"name":"Story Points","schema":{"type":"number"}}
+			}}`)
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-83":
+			it := issues["ALP-83"]
+			if r.Method == "PUT" {
+				var payload struct {
+					Fields map[string]any `json:"fields"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&payload)
+				lastPutFields = payload.Fields
+				if s, ok := payload.Fields["summary"].(string); ok {
+					it.summary = s
+				}
+				if asg, ok := payload.Fields["assignee"].(map[string]any); ok {
+					if id, _ := asg["accountId"].(string); id == "u-1" {
+						it.assigneeID, it.assignee = "u-1", "Alice"
+					}
+				}
+				if pts, ok := payload.Fields["customfield_10016"].(float64); ok {
+					it.points = pts
+				}
+				w.WriteHeader(204)
+				return
+			}
+			fields := map[string]any{
+				"summary":           it.summary,
+				"project":           map[string]any{"id": "100"},
+				"status":            map[string]any{"name": it.status},
+				"priority":          map[string]any{"id": it.priorityID, "name": it.priority},
+				"customfield_10016": it.points,
+				"description": map[string]any{
+					"type": "doc", "version": 1,
+					"content": []any{map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": "Keep rich text", "marks": []any{map[string]any{"type": "strong"}}}}}},
+				},
+			}
+			if it.assignee != "" {
+				fields["assignee"] = map[string]any{"accountId": it.assigneeID, "displayName": it.assignee}
+			}
+			if it.inSprint51 {
+				fields["customfield_10020"] = []any{map[string]any{"id": 51, "name": "Sprint 51", "state": "active"}}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"key": it.key, "fields": fields})
+		case "/ex/jira/site-a/rest/api/3/issue/ALP-83/transitions":
+			it := issues["ALP-83"]
+			if r.Method == "POST" {
+				it.status = "In Progress"
+				w.WriteHeader(204)
+				return
+			}
+			if it.status == "To Do" {
+				fmt.Fprint(w, `{"transitions":[{"id":"21","name":"Start Progress","hasScreen":false,"to":{"name":"In Progress"},"fields":{}}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"transitions":[{"id":"31","name":"Done","hasScreen":false,"to":{"name":"Done"},"fields":{}}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/sprint/51/issue":
+			issues["ALP-83"].inSprint51 = true
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+
+	// 1. Select site -> project -> Scrum Board
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+	visit(t, app, "/", sess)
+
+	// 2. Save & run project shortcut
+	postForm(t, app, "/shortcuts", url.Values{"name": {"候選票"}, "type": {"jql"}, "jql": {"assignee is EMPTY"}}, sess)
+	home := readBody(t, visit(t, app, "/", sess))
+	re := regexp.MustCompile(`action="/shortcuts/([0-9a-f-]{36})/run"[^>]*>\s*<button[^>]*>候選票</button>`)
+	m := re.FindStringSubmatch(home)
+	if len(m) != 2 {
+		t.Fatalf("missing shortcut button on home:\n%s", home)
+	}
+	postForm(t, app, "/shortcuts/"+m[1]+"/run", nil, sess)
+	if searchCalls != 1 {
+		t.Fatalf("expected 1 search call from shortcut, got %d", searchCalls)
+	}
+
+	// 3. Open ALP-83 in single-tab drawer (X-Mini-Jira-Drawer: 1)
+	openReq := httptest.NewRequest("GET", "/issues/ALP-83", nil)
+	openReq.Header.Set("X-Mini-Jira-Drawer", "1")
+	openReq.AddCookie(sess)
+	openResp, err := app.Test(openReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	openBody := readBody(t, openResp)
+	openResp.Body.Close()
+	if openResp.StatusCode != 200 || !strings.Contains(openBody, "ALP-83") || !strings.Contains(openBody, "Keep rich text") {
+		t.Fatalf("expected ALP-83 drawer opened, got %d:\n%s", openResp.StatusCode, openBody)
+	}
+
+	// 4. Edit fields (summary, assignee, points) -> preserves original key & rich-text description
+	editReq := httptest.NewRequest("POST", "/issues/ALP-83/edit", strings.NewReader(url.Values{
+		"site_id":      {"site-a"},
+		"project_id":   {"100"},
+		"summary":      {"Reused Payment Fix"},
+		"assignee":     {"u-1"},
+		"priority":     {"3"},
+		"story_points": {"3"},
+	}.Encode()))
+	editReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	editReq.Header.Set("X-Mini-Jira-Drawer", "1")
+	editReq.AddCookie(sess)
+	editResp, err := app.Test(editReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editResp.Body.Close()
+	if editResp.StatusCode != 200 || lastPutFields["description"] != nil || lastPutFields["summary"] != "Reused Payment Fix" {
+		t.Fatalf("expected diff-only edit preserving rich description, status=%d fields=%#v", editResp.StatusCode, lastPutFields)
+	}
+
+	// 5. Add ALP-83 to target Sprint 51
+	sprintResp := postForm(t, app, "/issues/ALP-83/sprint", url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+		"sprint_id":  {"51"},
+	}, sess)
+	if sprintResp.StatusCode != 200 {
+		t.Fatalf("expected 200 scheduling ALP-83 into Sprint 51, got %d", sprintResp.StatusCode)
+	}
+
+	// 6. Transition ALP-83 to In Progress
+	trResp := postForm(t, app, "/issues/ALP-83/transition", url.Values{
+		"site_id":       {"site-a"},
+		"project_id":    {"100"},
+		"transition_id": {"21"},
+	}, sess)
+	if trResp.StatusCode != 200 {
+		t.Fatalf("expected 200 transitioning ALP-83, got %d", trResp.StatusCode)
+	}
+
+	// 7. Close drawer & check cached board (still only ALP-1 before manual reload) and intact search row
+	postForm(t, app, "/drawer/close", nil, sess)
+	beforeReload := readBody(t, visit(t, app, "/", sess))
+	if searchCalls != 1 {
+		t.Fatalf("reuse flow must not re-query search list, searchCalls=%d", searchCalls)
+	}
+	bStart := strings.Index(beforeReload, `aria-label="Sprint 看板"`)
+	bEnd := strings.Index(beforeReload[bStart:], `</section>`)
+	if strings.Contains(beforeReload[bStart:bStart+bEnd], "ALP-83") {
+		t.Fatalf("cached board must remain unchanged before manual reload")
+	}
+
+	// 8. Manual reload board -> ALP-83 now visible with reused Key, new title, Alice, 3 points, In Progress
+	postForm(t, app, "/board/reload", nil, sess)
+	afterReload := readBody(t, visit(t, app, "/", sess))
+	bStart = strings.Index(afterReload, `aria-label="Sprint 看板"`)
+	bEnd = strings.Index(afterReload[bStart:], `</section>`)
+	boardHTML := afterReload[bStart : bStart+bEnd]
+	for _, want := range []string{"ALP-83", "Reused Payment Fix", "Alice", "3", "In Progress"} {
+		if !strings.Contains(boardHTML, want) {
+			t.Fatalf("expected %q on reloaded board, got:\n%s", want, boardHTML)
+		}
+	}
+}
