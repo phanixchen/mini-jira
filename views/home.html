@@ -57,6 +57,22 @@
       transition: color 160ms var(--ease-out);
     }
     a:hover { color: var(--accent-hover); text-decoration: underline; }
+    .jira-ext-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.22rem;
+    }
+    .jira-ext-icon {
+      width: 0.8em;
+      height: 0.8em;
+      flex-shrink: 0;
+      opacity: 0.6;
+      transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+    }
+    .jira-ext-link:hover .jira-ext-icon {
+      opacity: 1;
+      transform: translate(1px, -1px);
+    }
 
     h1, h2, h3, h4, p { margin: 0; }
     h2 {
@@ -507,11 +523,25 @@
       transform: translateY(-1px);
       box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
     }
+    .board-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.25rem;
+    }
     .board-card-key {
       font-size: var(--text-sm);
       font-weight: 600;
       font-variant-numeric: tabular-nums;
-      margin-bottom: 0.2rem;
+    }
+    .board-card-edit {
+      font-size: var(--text-sm);
+      color: var(--ink-muted);
+      font-weight: 500;
+    }
+    .board-card-edit:hover {
+      color: var(--accent);
     }
     .board-card-epic {
       font-size: var(--text-sm);
@@ -528,6 +558,13 @@
       color: var(--ink);
       line-height: 1.45;
       word-break: break-word;
+    }
+    .board-card-summary a {
+      color: inherit;
+    }
+    .board-card-summary a:hover {
+      color: var(--accent);
+      text-decoration: none;
     }
     .board-card-meta {
       font-size: var(--text-sm);
@@ -1038,15 +1075,18 @@
       {{if .Board.Columns}}
       <div class="board-columns">
         {{range .Board.Columns}}
-        <div class="board-column">
+        <div class="board-column" data-column-status="{{.Status}}">
           <h3><span>{{.Status}}</span><span class="board-column-count" data-column-count>{{len .Cards}}</span></h3>
           <div class="board-column-cards">
             {{range .Cards}}
-            <article class="board-card" data-assignee="{{.Assignee}}">
-              <div class="board-card-key">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Key}}</a>{{else}}<strong>{{.Key}}</strong>{{end}}</div>
-              {{if .Epic}}<div class="board-card-epic" title="{{.Epic}}">{{.Epic}}</div>{{end}}
-              <div class="board-card-summary">{{.Summary}}</div>
-              <div class="board-card-meta"><span>負責人：{{.Assignee}}</span>{{if .Points}}<span>點數：{{.Points}}</span>{{end}}</div>
+            <article class="board-card" data-card-key="{{.Key}}" data-assignee="{{.Assignee}}">
+              <div class="board-card-top">
+                <div class="board-card-key">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}<strong>{{.Key}}</strong>{{end}}</div>
+                <a href="/issues/{{.Key}}" class="board-card-edit open-drawer" data-issue-key="{{.Key}}">編輯</a>
+              </div>
+              <div class="board-card-epic" data-card-epic title="{{.Epic}}"{{if not .Epic}} style="display: none;"{{end}}>{{.Epic}}</div>
+              <div class="board-card-summary"><a href="/issues/{{.Key}}" class="open-drawer" data-issue-key="{{.Key}}" data-card-summary>{{.Summary}}</a></div>
+              <div class="board-card-meta"><span data-card-assignee>負責人：{{.Assignee}}</span><span data-card-points{{if not .Points}} style="display: none;"{{end}}>{{if .Points}}點數：{{.Points}}{{end}}</span></div>
             </article>
             {{end}}
           </div>
@@ -1180,7 +1220,7 @@
             <tbody>
               {{range .Search.Rows}}
               <tr data-row-key="{{.Key}}">
-                <td>{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.Key}}</a>{{else}}{{.Key}}{{end}}</td>
+                <td>{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}{{.Key}}{{end}}</td>
                 <td data-col="summary">{{.Summary}}</td>
                 <td data-col="epic">{{if .Epic}}{{.Epic}}{{else}}無{{end}}</td>
                 <td data-col="status">{{.Status}}</td>
@@ -1361,6 +1401,45 @@
                     if (st) st.textContent = inner.dataset.issueStatus || "";
                     if (asg) asg.textContent = inner.dataset.issueAssignee || "";
                     if (sp) sp.textContent = inner.dataset.issueSprint || "";
+                  }
+                  var card = document.querySelector('.board-card[data-card-key="' + CSS.escape(inner.dataset.issueKey) + '"]');
+                  if (card) {
+                    var cSum = card.querySelector('[data-card-summary]');
+                    var cEp = card.querySelector('[data-card-epic]');
+                    var cAsg = card.querySelector('[data-card-assignee]');
+                    var cPts = card.querySelector('[data-card-points]');
+                    if (cSum) cSum.textContent = inner.dataset.issueSummary || "";
+                    if (cEp) {
+                      var epVal = inner.dataset.issueEpic || "";
+                      cEp.textContent = epVal;
+                      cEp.title = epVal;
+                      cEp.style.display = epVal ? "" : "none";
+                    }
+                    var asgVal = inner.dataset.issueAssignee || "";
+                    card.dataset.assignee = asgVal;
+                    if (cAsg) cAsg.textContent = "負責人：" + asgVal;
+                    if (cPts) {
+                      var ptsVal = inner.dataset.issuePoints || "";
+                      cPts.textContent = ptsVal ? ("點數：" + ptsVal) : "";
+                      cPts.style.display = ptsVal ? "" : "none";
+                    }
+                    var newStatus = (inner.dataset.issueStatus || "").toLowerCase();
+                    if (newStatus) {
+                      document.querySelectorAll(".sprint-board .board-column").forEach(function (col) {
+                        if ((col.dataset.columnStatus || "").toLowerCase() === newStatus && !col.contains(card)) {
+                          var list = col.querySelector(".board-column-cards");
+                          if (list) list.appendChild(card);
+                        }
+                      });
+                      document.querySelectorAll(".sprint-board .board-column").forEach(function (col) {
+                        var visible = 0;
+                        col.querySelectorAll(".board-card").forEach(function (c) {
+                          if (c.style.display !== "none") visible++;
+                        });
+                        var cnt = col.querySelector("[data-column-count]");
+                        if (cnt) cnt.textContent = String(visible);
+                      });
+                    }
                   }
                 }
               }

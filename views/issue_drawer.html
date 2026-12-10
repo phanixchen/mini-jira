@@ -1,8 +1,8 @@
-<div class="drawer-inner" role="region" aria-label="Issue 詳情側欄"{{if .Issue}} data-issue-key="{{.Issue.Key}}" data-issue-summary="{{.Issue.Summary}}" data-issue-epic="{{.Issue.Epic}}" data-issue-status="{{.Issue.Status}}" data-issue-assignee="{{.Issue.Assignee}}" data-issue-sprint="{{.Issue.Sprint}}"{{end}}{{if .Dirty}} data-dirty="1"{{end}}>
+<div class="drawer-inner" role="region" aria-label="Issue 詳情側欄"{{if .Issue}} data-issue-key="{{.Issue.Key}}" data-issue-summary="{{.Issue.Summary}}" data-issue-epic="{{.Issue.Epic}}" data-issue-status="{{.Issue.Status}}" data-issue-assignee="{{.Issue.Assignee}}" data-issue-points="{{.Issue.Points}}" data-issue-sprint="{{.Issue.Sprint}}"{{end}}{{if .Dirty}} data-dirty="1"{{end}}>
   <div class="drawer-header">
     <div class="drawer-key">
       {{if .Issue}}
-      {{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener">{{.Issue.Key}}</a>{{else}}{{.Issue.Key}}{{end}}
+      {{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Issue.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}{{.Issue.Key}}{{end}}
       {{else}}
       票券詳情
       {{end}}
@@ -28,7 +28,7 @@
     <dt>Sprint</dt><dd>{{.Issue.Sprint}}</dd>
   </dl>
   {{if .Issue.HasRichFormat}}
-  <p class="notice">此票包含富文字或進階格式，複雜內容請{{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener">前往 Jira 原頁檢視與編輯</a>{{else}}於 Jira 原頁檢視{{end}}。</p>
+  <p class="notice">此票包含富文字或進階格式，複雜內容請{{if .Issue.URL}}<a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">前往 Jira 原頁檢視與編輯<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}於 Jira 原頁檢視{{end}}。</p>
   {{end}}
   <div class="drawer-section drawer-sprint">
     <h4>排入 Sprint</h4>
@@ -51,7 +51,7 @@
       {{range .Transitions}}
       {{if .NeedsScreen}}
       <span class="notice" style="margin: 0; padding: 0.35rem 0.55rem;">
-        {{.Name}}（需補填{{if .RequiredFields}}：{{range $i, $f := .RequiredFields}}{{if $i}}、{{end}}{{$f}}{{end}}{{else}}額外欄位{{end}}，{{if $.Issue.URL}}<a href="{{$.Issue.URL}}" target="_blank" rel="noopener">前往 Jira 執行</a>{{else}}請於 Jira 執行{{end}}）
+        {{.Name}}（需補填{{if .RequiredFields}}：{{range $i, $f := .RequiredFields}}{{if $i}}、{{end}}{{$f}}{{end}}{{else}}額外欄位{{end}}，{{if $.Issue.URL}}<a href="{{$.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">前往 Jira 執行<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{else}}請於 Jira 執行{{end}}）
       </span>
       {{else}}
       <form method="post" action="/issues/{{$.Issue.Key}}/transition" data-drawer-form data-error-text="無法執行狀態轉換，請稍後再試。">
@@ -129,7 +129,7 @@
     {{end}}
   </div>
   {{if .Issue.URL}}
-  <p class="drawer-footer-link"><a href="{{.Issue.URL}}" target="_blank" rel="noopener">在 Jira 原頁開啟 {{.Issue.Key}}</a></p>
+  <p class="drawer-footer-link"><a href="{{.Issue.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">在 Jira 原頁開啟 {{.Issue.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a></p>
   {{end}}
   {{end}}
 </div>

@@ -3485,10 +3485,13 @@ func TestEpicDisplayOnBoardSearchAndEditableInDrawer(t *testing.T) {
 	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
 	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
 
-	// 1. Sprint board card displays Epic
+	// 1. Sprint board card displays Epic, drawer edit link, and external Jira link indicator
 	boardBody := readBody(t, visit(t, app, "/", sess))
 	if !strings.Contains(boardBody, "ALP-10 Checkout Redesign") {
 		t.Fatalf("expected Sprint board card to display Epic, got:\n%s", boardBody)
+	}
+	if !strings.Contains(boardBody, `href="/issues/ALP-1" class="board-card-edit open-drawer"`) || !strings.Contains(boardBody, `target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁"`) {
+		t.Fatalf("expected board card drawer trigger and external Jira link indicator, got:\n%s", boardBody)
 	}
 
 	// 2. Search results table displays Epic column
@@ -3512,7 +3515,7 @@ func TestEpicDisplayOnBoardSearchAndEditableInDrawer(t *testing.T) {
 		t.Fatalf("expected drawer to render editable Epic select with project epics, got %d:\n%s", resp.StatusCode, drawerHTML)
 	}
 
-	// 4. Editing Epic in drawer sends parent={key: ALP-20} and updates search row in place
+	// 4. Editing Epic in drawer sends parent={key: ALP-20} and updates both search row and board card in place
 	editResp := postForm(t, app, "/issues/ALP-1/edit", url.Values{
 		"site_id":    {"site-a"},
 		"project_id": {"100"},
@@ -3526,5 +3529,9 @@ func TestEpicDisplayOnBoardSearchAndEditableInDrawer(t *testing.T) {
 	parentMap, _ := updatedFields["parent"].(map[string]any)
 	if parentMap["key"] != "ALP-20" {
 		t.Fatalf("expected PUT parent={key:ALP-20}, got %#v", updatedFields)
+	}
+	updatedBoardBody := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(updatedBoardBody, "ALP-20 Payments V2") {
+		t.Fatalf("expected cached Sprint board card to reflect edited Epic in place, got:\n%s", updatedBoardBody)
 	}
 }

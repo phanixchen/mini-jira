@@ -5,12 +5,12 @@
   </div>
   {{if and .CreatedKey (not .PendingRetry)}}
   <p class="notice notice-ok" role="status">
-    已建立 <strong>{{.CreatedKey}}</strong>{{if .CreatedSprintName}}並加入 Sprint：<strong>{{.CreatedSprintName}}</strong>{{end}}{{if .PriorityWarning}}（{{.PriorityWarning}}）{{end}}{{if .CreatedURL}} · <a href="{{.CreatedURL}}" target="_blank" rel="noopener">開啟 Jira 原頁</a>{{end}}
+    已建立 <strong>{{.CreatedKey}}</strong>{{if .CreatedSprintName}}並加入 Sprint：<strong>{{.CreatedSprintName}}</strong>{{end}}{{if .PriorityWarning}}（{{.PriorityWarning}}）{{end}}{{if .CreatedURL}} · <a href="{{.CreatedURL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">開啟 Jira 原頁<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{{end}}
   </p>
   {{end}}
   {{if .PendingRetry}}
   <div class="notice notice-err" role="alert">
-    <p>已建立 <strong>{{.PendingRetry.IssueKey}}</strong>{{if .PendingRetry.IssueURL}}（<a href="{{.PendingRetry.IssueURL}}" target="_blank" rel="noopener">開啟 Jira 原頁</a>）{{end}}，但尚未加入目標 Sprint：<strong>{{.PendingRetry.SprintName}}</strong>。</p>
+    <p>已建立 <strong>{{.PendingRetry.IssueKey}}</strong>{{if .PendingRetry.IssueURL}}（<a href="{{.PendingRetry.IssueURL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">開啟 Jira 原頁<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>）{{end}}，但尚未加入目標 Sprint：<strong>{{.PendingRetry.SprintName}}</strong>。</p>
     {{if .PendingRetry.Error}}<p>{{.PendingRetry.Error}}</p>{{end}}
     <form method="post" action="/issues/retry-sprint" data-modal-form>
       <input type="hidden" name="site_id" value="{{.PendingRetry.SiteID}}">
@@ -41,7 +41,7 @@
   {{if .SpecialRequiredFields}}
   <div class="notice notice-err">
     <p>此票種包含本工具未支援的特殊必填欄位：{{range $i, $name := .SpecialRequiredFields}}{{if $i}}、{{end}}{{$name}}{{end}}。</p>
-    {{if .JiraCreateURL}}<p><a href="{{.JiraCreateURL}}" target="_blank" rel="noopener">前往 Jira 原生畫面開票</a></p>{{end}}
+    {{if .JiraCreateURL}}<p><a href="{{.JiraCreateURL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">前往 Jira 原生畫面開票<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a></p>{{end}}
   </div>
   {{else}}
   <form class="create-modal-form" method="post" action="/issues" data-modal-form>

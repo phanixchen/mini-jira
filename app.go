@@ -763,6 +763,61 @@ func updateSearchRowInPlace(rows []searchRow, detail *issueDetail) []searchRow {
 	return updated
 }
 
+func updateBoardCardInPlace(bv boardView, detail *issueDetail) boardView {
+	if detail == nil || len(bv.Columns) == 0 {
+		return bv
+	}
+	foundCol, foundIdx := -1, -1
+	for ci := range bv.Columns {
+		for ki := range bv.Columns[ci].Cards {
+			if bv.Columns[ci].Cards[ki].Key == detail.Key {
+				foundCol, foundIdx = ci, ki
+				break
+			}
+		}
+		if foundCol >= 0 {
+			break
+		}
+	}
+	if foundCol < 0 {
+		return bv
+	}
+	cols := make([]boardColumn, len(bv.Columns))
+	for i := range bv.Columns {
+		cols[i] = boardColumn{
+			Status: bv.Columns[i].Status,
+			Cards:  append([]boardCard(nil), bv.Columns[i].Cards...),
+		}
+	}
+	card := cols[foundCol].Cards[foundIdx]
+	card.Summary = detail.Summary
+	card.Assignee = detail.Assignee
+	card.EpicKey = detail.EpicKey
+	card.Epic = detail.Epic
+	card.Points = detail.Points
+	card.Status = detail.Status
+	targetCol := foundCol
+	for ci := range cols {
+		if strings.EqualFold(cols[ci].Status, detail.Status) {
+			targetCol = ci
+			break
+		}
+	}
+	if targetCol == foundCol {
+		cols[foundCol].Cards[foundIdx] = card
+	} else {
+		cols[foundCol].Cards = append(cols[foundCol].Cards[:foundIdx], cols[foundCol].Cards[foundIdx+1:]...)
+		cols[targetCol].Cards = append(cols[targetCol].Cards, card)
+	}
+	bv.Columns = cols
+	var allCards []boardCard
+	for _, col := range cols {
+		allCards = append(allCards, col.Cards...)
+	}
+	bv.Assignees = uniqueCardAssignees(allCards)
+	return bv
+}
+
 func homeData(entry session, activeTab, message string, createForm *createFormView, createModalOpen bool) fiber.Map {
 	activeTab = normalizeTab(activeTab)
 	var board *boardView
@@ -1396,12 +1451,15 @@ func newApp(p provider, dataDir string) *fiber.App {
 		dv.Error = ""
 		commitDrawer := func(updated *drawerView) error {
 			updatedRows := updateSearchRowInPlace(entry.search.Rows, updated.Issue)
+			updatedBoard := updateBoardCardInPlace(entry.board, updated.Issue)
 			store.update(key, func(e *session) {
 				e.drawer = updated
 				e.search.Rows = updatedRows
+				e.board = updatedBoard
 			})
 			entry.drawer = updated
 			entry.search.Rows = updatedRows
+			entry.board = updatedBoard
 			return renderDrawerOrHome(200, updated, "")
 		}
 		return fn(key, entry, curSite, curProj, dv, renderDrawerOrHome, commitDrawer)
