@@ -851,8 +851,9 @@
     }
     .drawer-meta {
       display: grid;
-      grid-template-columns: 5.5rem 1fr;
-      gap: 0.3rem 0.75rem;
+      grid-template-columns: 4.5rem 1fr;
+      gap: 0.45rem 0.75rem;
+      align-items: center;
       font-size: var(--text-sm);
       padding-top: 0.75rem;
       margin: 0;
@@ -866,6 +867,23 @@
       margin: 0;
       color: var(--ink);
       font-variant-numeric: tabular-nums;
+      min-width: 0;
+    }
+    .drawer-meta select,
+    .drawer-meta input[type="number"] {
+      width: 100%;
+      font-size: var(--text-sm);
+      padding: 0.3rem 0.55rem;
+    }
+    .drawer-footer {
+      flex: 0 0 auto;
+      padding: 0.85rem 1.5rem;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
     }
     .drawer-section {
       padding: 0.85rem 0;
@@ -1384,10 +1402,10 @@
       if (!drawer || !window.fetch) return;
       var dirty = !!drawer.querySelector('[data-dirty="1"]');
       drawer.addEventListener("input", function (e) {
-        if (e.target.closest("form[data-edit-form]")) dirty = true;
+        if (e.target.closest("form[data-edit-form]") || e.target.getAttribute("form") === "drawer-edit-form") dirty = true;
       });
       drawer.addEventListener("change", function (e) {
-        if (e.target.closest("form[data-edit-form]")) dirty = true;
+        if (e.target.closest("form[data-edit-form]") || e.target.getAttribute("form") === "drawer-edit-form") dirty = true;
       });
       document.addEventListener("click", function (e) {
         var link = e.target.closest("a.open-drawer");
