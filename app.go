@@ -447,13 +447,15 @@ type searchInput struct {
 }
 
 type searchView struct {
-	SiteID        string
-	ProjectID     string
-	BoardID       int
-	FiltersLoaded bool
-	FiltersError  string
-	Filters       []savedFilter
-	Shortcuts     []queryShortcut
+	SiteID          string
+	ProjectID       string
+	BoardID         int
+	FiltersLoaded   bool
+	FiltersError    string
+	Filters         []savedFilter
+	AssigneesLoaded bool
+	Assignees       []assignableUser
+	Shortcuts       []queryShortcut
 	Mode          string
 	JQL           string
 	ResolvedJQL   string
@@ -499,6 +501,12 @@ func ensureSearchView(ctx context.Context, p provider, entry session) searchView
 			sv.FiltersLoaded = true
 		} else {
 			sv.FiltersError = "無法載入已存 Filter 清單。"
+		}
+	}
+	if !sv.AssigneesLoaded && curProj.Key != "" {
+		if users, err := p.assignableUsers(ctx, entry.token, curSite.ID, curProj.Key); err == nil {
+			sv.Assignees = users
+			sv.AssigneesLoaded = true
 		}
 	}
 	return sv
@@ -767,6 +775,7 @@ func updateSearchRowInPlace(rows []searchRow, detail *issueDetail) []searchRow {
 			updated[i].Summary = detail.Summary
 			updated[i].Status = detail.Status
 			updated[i].Assignee = detail.Assignee
+			updated[i].AssigneeID = detail.AssigneeID
 			updated[i].EpicKey = detail.EpicKey
 			updated[i].Epic = detail.Epic
 			updated[i].Sprint = detail.Sprint
@@ -805,6 +814,7 @@ func updateBoardCardInPlace(bv boardView, detail *issueDetail) boardView {
 	card := cols[foundCol].Cards[foundIdx]
 	card.Summary = detail.Summary
 	card.Assignee = detail.Assignee
+	card.AssigneeID = detail.AssigneeID
 	card.EpicKey = detail.EpicKey
 	card.Epic = detail.Epic
 	card.Points = detail.Points

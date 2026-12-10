@@ -3450,6 +3450,8 @@ func TestEpicDisplayOnBoardSearchAndEditableInDrawer(t *testing.T) {
 			]}`)
 		case r.URL.Path == "/ex/jira/site-a/rest/api/3/filter/my":
 			fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/user/assignable/search":
+			fmt.Fprint(w, `[{"accountId":"acc-alice","displayName":"Alice"}]`)
 		case r.URL.Path == "/ex/jira/site-a/rest/api/3/search/jql":
 			var req struct {
 				JQL string `json:"jql"`
@@ -3591,6 +3593,8 @@ func TestIssueDrawerLinkedIssuesViewAddEditDelete(t *testing.T) {
 			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
 		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" && r.Method == http.MethodGet:
 			fmt.Fprintf(w, `{"key":"ALP-1","fields":{"summary":"Primary issue","status":{"name":"To Do"},"project":{"id":"100"},"issuelinks":%s}}`, renderLinksJSON())
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/search/jql":
+			fmt.Fprint(w, `{"isLast":true,"issues":[{"key":"ALP-2","fields":{"assignee":{"displayName":"Bob"}}},{"key":"ALP-3","fields":{"assignee":null}},{"key":"ALP-4","fields":{"assignee":{"displayName":"Carol"}}}]}`)
 		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/editmeta":
 			fmt.Fprint(w, `{"fields":{"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}}}}`)
 		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/transitions":
@@ -3647,8 +3651,8 @@ func TestIssueDrawerLinkedIssuesViewAddEditDelete(t *testing.T) {
 	}
 	body := readBody(t, resp)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(body, "ALP-2") || !strings.Contains(body, "Initial target") || !strings.Contains(body, "is blocked by") || !strings.Contains(body, "relates to") {
-		t.Fatalf("expected existing linked issue and link options in drawer, got %d:\n%s", resp.StatusCode, body)
+	if resp.StatusCode != 200 || !strings.Contains(body, "ALP-2") || !strings.Contains(body, "Initial target") || !strings.Contains(body, "Bob") || !strings.Contains(body, "is blocked by") || !strings.Contains(body, "relates to") {
+		t.Fatalf("expected existing linked issue, assignee, and link options in drawer, got %d:\n%s", resp.StatusCode, body)
 	}
 
 	// 2. Add new inward link (ALP-1 is blocked by ALP-3)
@@ -3735,11 +3739,13 @@ func TestIssueDrawerLabelsAndCopyJiraLink(t *testing.T) {
 		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
 			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
 		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
-			fmt.Fprint(w, `{"total":1,"issues":[{"key":"ALP-1","fields":{"summary":"Board card","status":{"id":"1","name":"To Do"},"project":{"id":"100"}}}]}`)
+			fmt.Fprint(w, `{"total":1,"issues":[{"key":"ALP-1","fields":{"summary":"Board card","status":{"id":"1","name":"To Do"},"assignee":{"accountId":"acc-alice","displayName":"Alice"},"project":{"id":"100"}}}]}`)
 		case r.URL.Path == "/ex/jira/site-a/rest/api/3/filter/my":
 			fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/user/assignable/search":
+			fmt.Fprint(w, `[{"accountId":"acc-alice","displayName":"Alice"}]`)
 		case r.URL.Path == "/ex/jira/site-a/rest/api/3/search/jql":
-			fmt.Fprint(w, `{"isLast":true,"issues":[{"key":"ALP-1","fields":{"summary":"Board card","status":{"name":"To Do"},"project":{"id":"100"}}}]}`)
+			fmt.Fprint(w, `{"isLast":true,"issues":[{"key":"ALP-1","fields":{"summary":"Board card","status":{"name":"To Do"},"assignee":{"accountId":"acc-alice","displayName":"Alice"},"project":{"id":"100"}}}]}`)
 		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" && r.Method == http.MethodGet:
 			fmt.Fprint(w, `{"key":"ALP-1","fields":{"summary":"Board card","status":{"name":"To Do"},"project":{"id":"100"},"labels":["backend"]}}`)
 		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/editmeta":
@@ -3766,16 +3772,17 @@ func TestIssueDrawerLabelsAndCopyJiraLink(t *testing.T) {
 	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
 	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
 
-	// 1. Copy Jira link button appears on Sprint board and Search table
+	// 1. Copy Jira link and copy Assignee ID buttons appear on Sprint board and Search table
 	boardHTML := readBody(t, visit(t, app, "/", sess))
 	wantCopy := `class="copy-jira-link" data-copy-url="https://alpha.atlassian.net/browse/ALP-1"`
-	if !strings.Contains(boardHTML, wantCopy) {
-		t.Fatalf("expected copy Jira link button on board card, got:\n%s", boardHTML)
+	wantCopyAssignee := `class="copy-jira-link" data-copy-url="acc-alice" data-copy-title="複製負責人 ID"`
+	if !strings.Contains(boardHTML, wantCopy) || !strings.Contains(boardHTML, wantCopyAssignee) {
+		t.Fatalf("expected copy Jira link and assignee ID buttons on board card, got:\n%s", boardHTML)
 	}
 	postForm(t, app, "/search", url.Values{"mode": {"jql"}, "jql": {"status = \"To Do\""}}, sess)
 	searchHTML := readBody(t, visit(t, app, "/search", sess))
-	if !strings.Contains(searchHTML, wantCopy) {
-		t.Fatalf("expected copy Jira link button on search row, got:\n%s", searchHTML)
+	if !strings.Contains(searchHTML, wantCopy) || !strings.Contains(searchHTML, wantCopyAssignee) || !strings.Contains(searchHTML, `id="jql-assignee-insert"`) || !strings.Contains(searchHTML, `value='assignee = "acc-alice"'`) {
+		t.Fatalf("expected copy Jira link, assignee ID button, and JQL assignee insert helper on search page, got:\n%s", searchHTML)
 	}
 
 	// 2. Open drawer -> shows existing label, copy link button, and label autocomplete input

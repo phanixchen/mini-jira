@@ -779,6 +779,17 @@
       font-size: var(--text-body);
       line-height: 1.5;
     }
+    .jql-label-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+    .jql-helper-select {
+      font-size: var(--text-sm);
+      padding: 0.22rem 0.5rem;
+      max-width: 14rem;
+    }
     .results-meta {
       font-size: var(--text-sm);
       color: var(--ink-muted);
@@ -1421,7 +1432,7 @@
               </div>
               <div class="board-card-epic" data-card-epic title="{{.Epic}}"{{if not .Epic}} style="display: none;"{{end}}>{{.Epic}}</div>
               <div class="board-card-summary"><a href="/issues/{{.Key}}" class="open-drawer" data-issue-key="{{.Key}}" data-card-summary>{{.Summary}}</a></div>
-              <div class="board-card-meta"><span data-card-assignee>負責人：{{.Assignee}}</span><span data-card-points{{if not .Points}} style="display: none;"{{end}}>{{if .Points}}點數：{{.Points}}{{end}}</span></div>
+              <div class="board-card-meta"><span class="key-link-group"><span data-card-assignee>負責人：{{.Assignee}}</span>{{if .AssigneeID}}<button type="button" class="copy-jira-link" data-copy-url="{{.AssigneeID}}" data-copy-title="複製負責人 ID" title="複製負責人 ID" aria-label="複製 {{.Assignee}} 的 ID"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button>{{end}}</span><span data-card-points{{if not .Points}} style="display: none;"{{end}}>{{if .Points}}點數：{{.Points}}{{end}}</span></div>
             </article>
             {{end}}
           </div>
@@ -1561,7 +1572,18 @@
           <div class="search-forms">
             <form method="post" action="/search">
               <input type="hidden" name="mode" value="jql">
-              <label>JQL
+              <label>
+                <span class="jql-label-bar">
+                  <span>JQL</span>
+                  <select id="jql-assignee-insert" class="jql-helper-select" aria-label="快速插入負責人條件">
+                    <option value="">＋ 插入負責人條件…</option>
+                    <option value="assignee = currentUser()">我自己（currentUser）</option>
+                    <option value="assignee is EMPTY">未指派（EMPTY）</option>
+                    {{range .Search.Assignees}}
+                    <option value='assignee = "{{.AccountID}}"'>{{.DisplayName}}</option>
+                    {{end}}
+                  </select>
+                </span>
                 <textarea id="search-jql-input" class="search-jql-textarea" name="jql" rows="3" placeholder="例如：assignee is EMPTY ORDER BY updated DESC">{{.Search.JQL}}</textarea>
               </label>
               <button type="submit" class="btn-primary">執行 JQL</button>
@@ -1617,7 +1639,7 @@
                 <td data-col="summary">{{.Summary}}</td>
                 <td data-col="epic">{{if .Epic}}{{.Epic}}{{else}}無{{end}}</td>
                 <td data-col="status">{{.Status}}</td>
-                <td data-col="assignee">{{.Assignee}}</td>
+                <td data-col="assignee" data-sort-value="{{.Assignee}}"><span class="key-link-group"><span data-col-text>{{.Assignee}}</span>{{if .AssigneeID}}<button type="button" class="copy-jira-link" data-copy-url="{{.AssigneeID}}" data-copy-title="複製負責人 ID" title="複製負責人 ID" aria-label="複製 {{.Assignee}} 的 ID"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button>{{end}}</span></td>
                 <td data-col="sprint">{{.Sprint}}</td>
                 <td data-col="updated" data-sort-value="{{.UpdatedSort}}">{{if .Updated}}{{.Updated}}{{else}}-{{end}}</td>
                 <td><a href="/issues/{{.Key}}" class="open-drawer" data-issue-key="{{.Key}}">查看</a></td>
@@ -1764,6 +1786,26 @@
           }
         });
       }
+      var jqlAssigneeInsert = document.getElementById("jql-assignee-insert");
+      if (jqlAssigneeInsert && jqlInput) {
+        jqlAssigneeInsert.addEventListener("change", function () {
+          var snippet = jqlAssigneeInsert.value;
+          if (!snippet) return;
+          var start = typeof jqlInput.selectionStart === "number" ? jqlInput.selectionStart : jqlInput.value.length;
+          var end = typeof jqlInput.selectionEnd === "number" ? jqlInput.selectionEnd : jqlInput.value.length;
+          var before = jqlInput.value.slice(0, start);
+          var after = jqlInput.value.slice(end);
+          var prefix = before.length > 0 && !/\s$/.test(before) ? " " : "";
+          var suffix = after.length > 0 && !/^\s/.test(after) ? " " : "";
+          jqlInput.value = before + prefix + snippet + suffix + after;
+          var nextPos = (before + prefix + snippet).length;
+          jqlInput.focus();
+          if (typeof jqlInput.setSelectionRange === "function") {
+            jqlInput.setSelectionRange(nextPos, nextPos);
+          }
+          jqlAssigneeInsert.value = "";
+        });
+      }
       var searchTable = document.getElementById("search-results-table");
       if (searchTable) {
         var parseKey = function (k) {
@@ -1869,14 +1911,15 @@
         if (!url) return;
         var markCopied = function () {
           var origHTML = copyBtn.dataset.origHtml || copyBtn.innerHTML;
+          var origTitle = copyBtn.dataset.copyTitle || "複製 Jira 連結";
           copyBtn.dataset.origHtml = origHTML;
           copyBtn.classList.add("is-copied");
-          copyBtn.title = "已複製 Jira 連結";
+          copyBtn.title = "已複製";
           copyBtn.innerHTML = '<svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
           clearTimeout(copyBtn._copyTimer);
           copyBtn._copyTimer = setTimeout(function () {
             copyBtn.classList.remove("is-copied");
-            copyBtn.title = "複製 Jira 連結";
+            copyBtn.title = origTitle;
             copyBtn.innerHTML = origHTML;
           }, 1200);
         };
@@ -2056,7 +2099,12 @@
                     if (sum) sum.textContent = inner.dataset.issueSummary || "";
                     if (ep) ep.textContent = inner.dataset.issueEpic || "無";
                     if (st) st.textContent = inner.dataset.issueStatus || "";
-                    if (asg) asg.textContent = inner.dataset.issueAssignee || "";
+                    if (asg) {
+                      var asgText = asg.querySelector("[data-col-text]");
+                      if (asgText) asgText.textContent = inner.dataset.issueAssignee || "";
+                      else asg.textContent = inner.dataset.issueAssignee || "";
+                      asg.dataset.sortValue = inner.dataset.issueAssignee || "";
+                    }
                     if (sp) sp.textContent = inner.dataset.issueSprint || "";
                   }
                   var card = document.querySelector('.board-card[data-card-key="' + CSS.escape(inner.dataset.issueKey) + '"]');
