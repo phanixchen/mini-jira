@@ -30,6 +30,7 @@ const callbackURL = baseURL + callbackPath
 const sessionCookie = "mini_jira_session"
 const drawerHeader = "X-Mini-Jira-Drawer"
 const modalHeader = "X-Mini-Jira-Modal"
+const standaloneHeader = "X-Mini-Jira-Standalone"
 
 const (
 	pageBoard  = "board"
@@ -38,6 +39,10 @@ const (
 
 func isDrawerRequest(c fiber.Ctx) bool {
 	return c.Get(drawerHeader) == "1"
+}
+
+func isStandaloneRequest(c fiber.Ctx) bool {
+	return c.Query("standalone") == "1" || c.Get(standaloneHeader) == "1" || c.FormValue("standalone") == "1"
 }
 
 func isModalRequest(c fiber.Ctx) bool {
@@ -69,6 +74,7 @@ type scope struct {
 type drawerView struct {
 	SiteID                 string
 	ProjectID              string
+	Standalone             bool
 	Issue                  *issueDetail
 	CanEdit                bool
 	EditSummary            bool
@@ -78,6 +84,7 @@ type drawerView struct {
 	EditPriority           bool
 	EditStoryPoints        bool
 	EditLabels             bool
+	CanClearSprints        bool
 	CanManageLinks         bool
 	EpicFieldID            string
 	StoryPointsFieldID     string
@@ -682,6 +689,7 @@ func populateDrawerActions(ctx context.Context, p provider, entry session, curSi
 	if !slices.Contains(curSite.Scopes, jiraWriteScope) {
 		return
 	}
+	dv.CanClearSprints = true
 	if transitions, err := p.issueTransitions(ctx, entry.token, curSite.ID, dv.Issue.Key); err == nil {
 		dv.Transitions = transitions
 	}
@@ -1371,6 +1379,7 @@ func newApp(p provider, dataDir string) *fiber.App {
 			}
 			return renderHome(c, 400, entry, "請先選擇站台與專案。", nil)
 		}
+		standalone := isStandaloneRequest(c)
 		issueKey := strings.TrimSpace(c.Params("key"))
 		detail, err := p.issueDetail(c.Context(), entry.token, issueDetailQuery{
 			siteID:    curSite.ID,
@@ -1384,27 +1393,41 @@ func newApp(p provider, dataDir string) *fiber.App {
 		if err != nil {
 			if errors.Is(err, errCrossProjectIssue) {
 				status = 403
-				dv = &drawerView{Error: "此票不屬於目前選定的專案。"}
+				dv = &drawerView{Standalone: standalone, Error: "此票不屬於目前選定的專案。"}
 			} else {
 				status = 502
 				var je jiraError
 				if errors.As(err, &je) && (je.StatusCode == 403 || je.StatusCode == 404) {
 					status = je.StatusCode
 				}
-				dv = &drawerView{Error: "無法讀取票券內容。"}
+				dv = &drawerView{Standalone: standalone, Error: "無法讀取票券內容。"}
 			}
-			store.update(key, func(e *session) {
-				e.drawer = nil
-			})
+			if !standalone {
+				store.update(key, func(e *session) {
+					e.drawer = nil
+				})
+			}
 		} else {
-			dv = &drawerView{Issue: &detail}
+			dv = &drawerView{Standalone: standalone, Issue: &detail}
 			populateDrawerActions(c.Context(), p, entry, curSite, curProj, dv)
-			store.update(key, func(e *session) {
-				e.drawer = dv
-			})
+			if !standalone {
+				store.update(key, func(e *session) {
+					e.drawer = dv
+				})
+			}
 		}
 		if isDrawerRequest(c) {
 			return c.Status(status).Render("issue_drawer", dv)
+		}
+		if standalone {
+			title := issueKey
+			if dv.Issue != nil && dv.Issue.Key != "" {
+				title = dv.Issue.Key
+			}
+			return c.Status(status).Render("issue_page", fiber.Map{
+				"Title":  title,
+				"Drawer": dv,
+			})
 		}
 		entry.drawer = dv
 		return renderSearch(c, status, entry, "", nil)
@@ -1426,9 +1449,23 @@ func newApp(p provider, dataDir string) *fiber.App {
 			}
 			return renderHome(c, 400, entry, "請先選擇站台與專案。", nil)
 		}
+		standalone := isStandaloneRequest(c)
 		renderDrawerOrHome := func(status int, dv *drawerView, homeMsg string) error {
+			if dv != nil {
+				dv.Standalone = standalone
+			}
 			if isDrawerRequest(c) {
 				return c.Status(status).Render("issue_drawer", dv)
+			}
+			if standalone {
+				title := strings.TrimSpace(c.Params("key"))
+				if dv != nil && dv.Issue != nil && dv.Issue.Key != "" {
+					title = dv.Issue.Key
+				}
+				return c.Status(status).Render("issue_page", fiber.Map{
+					"Title":  title,
+					"Drawer": dv,
+				})
 			}
 			if dv != nil && dv.Issue != nil {
 				entry.drawer = dv
@@ -1470,17 +1507,25 @@ func newApp(p provider, dataDir string) *fiber.App {
 			dv = &drawerView{Issue: &detail}
 			populateDrawerActions(c.Context(), p, entry, curSite, curProj, dv)
 		}
+		dv.Standalone = standalone
 		dv.SavedMessage = ""
 		dv.Error = ""
 		commitDrawer := func(updated *drawerView) error {
+			updated.Standalone = standalone
 			updatedRows := updateSearchRowInPlace(entry.search.Rows, updated.Issue)
 			updatedBoard := updateBoardCardInPlace(entry.board, updated.Issue)
 			store.update(key, func(e *session) {
-				e.drawer = updated
+				if !standalone || (e.drawer != nil && e.drawer.Issue != nil && e.drawer.Issue.Key == updated.Issue.Key) {
+					stored := *updated
+					stored.Standalone = false
+					e.drawer = &stored
+				}
 				e.search.Rows = updatedRows
 				e.board = updatedBoard
 			})
-			entry.drawer = updated
+			if !standalone {
+				entry.drawer = updated
+			}
 			entry.search.Rows = updatedRows
 			entry.board = updatedBoard
 			return renderDrawerOrHome(200, updated, "")
@@ -1691,7 +1736,34 @@ func newApp(p provider, dataDir string) *fiber.App {
 				return renderDrawerOrHome(status, dv, "")
 			}
 			dv.Issue.Sprint = dv.TargetSprint.Name
+			found := false
+			for _, sp := range dv.Issue.Sprints {
+				if sp.ID == dv.TargetSprint.ID || sp.Name == dv.TargetSprint.Name {
+					found = true
+					break
+				}
+			}
+			if !found {
+				dv.Issue.Sprints = append(append([]issueSprint(nil), dv.Issue.Sprints...), issueSprint{
+					ID:    dv.TargetSprint.ID,
+					Name:  dv.TargetSprint.Name,
+					State: dv.TargetSprint.State,
+				})
+			}
 			dv.SavedMessage = "已加入 Sprint：" + dv.TargetSprint.Name + "。"
+			return commitDrawer(dv)
+		})
+	})
+	app.Post("/issues/:key/sprint/clear", func(c fiber.Ctx) error {
+		return withDrawerWrite(c, "清除 Sprint 關聯", func(_ string, entry session, curSite *site, _ *project, dv *drawerView, renderDrawerOrHome func(int, *drawerView, string) error, commitDrawer func(*drawerView) error) error {
+			if err := p.clearIssueSprints(c.Context(), entry.token, curSite.ID, dv.Issue.Key, dv.Issue.SprintFieldID); err != nil {
+				status, msg := jiraWriteError(err, "清除 Sprint 關聯失敗：", "無法連線至 Jira 清除 Sprint 關聯。")
+				dv.Error = msg
+				return renderDrawerOrHome(status, dv, "")
+			}
+			dv.Issue.Sprints = nil
+			dv.Issue.Sprint = "未排入"
+			dv.SavedMessage = "已清除所有 Sprint 關聯。"
 			return commitDrawer(dv)
 		})
 	})

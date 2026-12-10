@@ -15,10 +15,17 @@
         {{end}}
       </div>
       <div class="drawer-header-actions">
+        {{if .Standalone}}
+        <a href="/" class="btn btn-quiet">返回工作台</a>
+        {{else}}
+        {{if .Issue}}
+        <a href="/issues/{{.Issue.Key}}?standalone=1" target="_blank" rel="noopener" class="btn btn-quiet" title="在新分頁獨立編輯此票">新分頁</a>
+        {{end}}
         <button type="button" class="btn-quiet" data-toggle-drawer-side title="切換側邊欄停靠位置">靠左顯示</button>
         <form method="post" action="/drawer/close" data-close-drawer>
           <button type="submit" class="btn-quiet">關閉側欄</button>
         </form>
+        {{end}}
       </div>
     </div>
     {{if .SavedMessage}}
@@ -87,7 +94,23 @@
       {{end}}
 
       <dt>Sprint</dt>
-      <dd>{{.Issue.Sprint}}</dd>
+      <dd>
+        {{if .Issue.Sprints}}
+        <details class="drawer-sprint-details">
+          <summary>{{.Issue.Sprint}}{{if gt (len .Issue.Sprints) 1}}（共 {{len .Issue.Sprints}} 個）{{end}} ▾</summary>
+          <ul class="drawer-sprint-list">
+            {{range .Issue.Sprints}}
+            <li>
+              <span>{{.Name}}</span>
+              {{if .State}}<span class="drawer-sprint-state">{{if eq .State "active"}}進行中{{else if eq .State "closed"}}已結束{{else if eq .State "future"}}未來{{else}}{{.State}}{{end}}</span>{{end}}
+            </li>
+            {{end}}
+          </ul>
+        </details>
+        {{else}}
+        {{.Issue.Sprint}}
+        {{end}}
+      </dd>
     </dl>
     {{end}}
   </div>
@@ -95,15 +118,26 @@
   <div class="drawer-body">
     <div class="drawer-section drawer-sprint">
       <h4>排入 Sprint</h4>
-      {{if .TargetSprint}}
-      <form method="post" action="/issues/{{.Issue.Key}}/sprint" data-drawer-form data-error-text="無法加入 Sprint，請稍後再試。">
-        <input type="hidden" name="site_id" value="{{.SiteID}}">
-        <input type="hidden" name="project_id" value="{{.ProjectID}}">
-        <input type="hidden" name="sprint_id" value="{{.TargetSprint.ID}}">
-        <button type="submit">加入 Sprint：{{.TargetSprint.Name}}</button>
-      </form>
-      {{else if .ScheduleDisabledReason}}
-      <button type="button" disabled>加入 Sprint</button>
+      <div class="drawer-actions-row">
+        {{if .TargetSprint}}
+        <form method="post" action="/issues/{{.Issue.Key}}/sprint" data-drawer-form data-error-text="無法加入 Sprint，請稍後再試。">
+          <input type="hidden" name="site_id" value="{{.SiteID}}">
+          <input type="hidden" name="project_id" value="{{.ProjectID}}">
+          <input type="hidden" name="sprint_id" value="{{.TargetSprint.ID}}">
+          <button type="submit">加入 Sprint：{{.TargetSprint.Name}}</button>
+        </form>
+        {{else if .ScheduleDisabledReason}}
+        <button type="button" disabled>加入 Sprint</button>
+        {{end}}
+        {{if and .CanClearSprints .Issue.Sprints}}
+        <form method="post" action="/issues/{{.Issue.Key}}/sprint/clear" data-drawer-form data-error-text="無法清除 Sprint 關聯，請稍後再試。">
+          <input type="hidden" name="site_id" value="{{.SiteID}}">
+          <input type="hidden" name="project_id" value="{{.ProjectID}}">
+          <button type="submit" class="btn-quiet">清除所有 Sprint 關聯</button>
+        </form>
+        {{end}}
+      </div>
+      {{if and (not .TargetSprint) .ScheduleDisabledReason}}
       <p class="modal-hint" style="margin-top: 0.35rem;">{{.ScheduleDisabledReason}}</p>
       {{end}}
     </div>
@@ -225,7 +259,11 @@
             <div class="drawer-link-main">
               <span class="drawer-link-rel">{{.Relation}}</span>
               <span class="key-link-group">
+                {{if $.Standalone}}
+                <a href="/issues/{{.TargetKey}}?standalone=1" target="_blank" rel="noopener" class="drawer-link-key" title="在新分頁獨立編輯 {{.TargetKey}}">{{.TargetKey}}</a>
+                {{else}}
                 <a href="/issues/{{.TargetKey}}" class="drawer-link-key open-drawer" data-issue-key="{{.TargetKey}}">{{.TargetKey}}</a>
+                {{end}}
                 {{if .TargetURL}}<a href="{{.TargetURL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁" aria-label="在 Jira 原頁開啟 {{.TargetKey}}"><svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a><button type="button" class="copy-jira-link" data-copy-url="{{.TargetURL}}" title="複製 Jira 連結" aria-label="複製 {{.TargetKey}} 的 Jira 連結"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button>{{end}}
               </span>
               {{if .TargetSummary}}<span class="drawer-link-summary">{{.TargetSummary}}</span>{{end}}

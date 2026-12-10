@@ -3839,3 +3839,167 @@ func TestIssueDrawerLabelsAndCopyJiraLink(t *testing.T) {
 		t.Fatalf("expected urgent deleted while api remains, status=%d labels=%v", st, lastPutLabels)
 	}
 }
+
+func TestStandaloneIssuePageSupportsConcurrentMultiTabEditing(t *testing.T) {
+	putByKey := make(map[string]map[string]any)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case r.URL.Path == "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case r.URL.Path == "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" && r.Method == http.MethodGet:
+			fmt.Fprint(w, `{"key":"ALP-1","fields":{"summary":"First issue","status":{"name":"To Do"},"project":{"id":"100"}}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-2" && r.Method == http.MethodGet:
+			fmt.Fprint(w, `{"key":"ALP-2","fields":{"summary":"Second issue","status":{"name":"In Progress"},"project":{"id":"100"},"issuelinks":[{"id":"L1","type":{"name":"Relates","inward":"relates to","outward":"relates to"},"outwardIssue":{"key":"ALP-1","fields":{"summary":"First issue","status":{"name":"To Do"}}}}]}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/editmeta",
+			r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-2/editmeta":
+			fmt.Fprint(w, `{"fields":{"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}}}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/transitions",
+			r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-2/transitions":
+			fmt.Fprint(w, `{"transitions":[]}`)
+		case (r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" || r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-2") && r.Method == http.MethodPut:
+			k := strings.TrimPrefix(r.URL.Path, "/ex/jira/site-a/rest/api/3/issue/")
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			fields, _ := payload["fields"].(map[string]any)
+			putByKey[k] = fields
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// 1. Open ALP-1 in main drawer -> shows pop-out link to /issues/ALP-1?standalone=1
+	req1 := httptest.NewRequest(http.MethodGet, "/issues/ALP-1", nil)
+	req1.Header.Set(drawerHeader, "1")
+	req1.AddCookie(sess)
+	resp1, err := app.Test(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawer1 := readBody(t, resp1)
+	resp1.Body.Close()
+	if resp1.StatusCode != 200 || !strings.Contains(drawer1, `href="/issues/ALP-1?standalone=1" target="_blank"`) {
+		t.Fatalf("expected pop-out standalone link in drawer, got %d:\n%s", resp1.StatusCode, drawer1)
+	}
+
+	// 2. Open ALP-2 in standalone tab -> renders full standalone page with linked issue opening in new standalone tab
+	standaloneBody := readBody(t, visit(t, app, "/issues/ALP-2?standalone=1", sess))
+	if !strings.Contains(standaloneBody, "<title>ALP-2 · Mini Jira</title>") || !strings.Contains(standaloneBody, "返回工作台") || !strings.Contains(standaloneBody, `href="/issues/ALP-1?standalone=1" target="_blank"`) {
+		t.Fatalf("expected standalone page for ALP-2, got:\n%s", standaloneBody)
+	}
+
+	// 3. Edit ALP-2 from standalone tab -> updates ALP-2 without clobbering ALP-1 in main workspace drawer
+	editReq := httptest.NewRequest(http.MethodPost, "/issues/ALP-2/edit", strings.NewReader(url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+		"summary":    {"Second issue updated"},
+	}.Encode()))
+	editReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	editReq.Header.Set(drawerHeader, "1")
+	editReq.Header.Set(standaloneHeader, "1")
+	editReq.AddCookie(sess)
+	editResp, err := app.Test(editReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editBody := readBody(t, editResp)
+	editResp.Body.Close()
+	if editResp.StatusCode != 200 || putByKey["ALP-2"]["summary"] != "Second issue updated" || !strings.Contains(editBody, "返回工作台") {
+		t.Fatalf("expected standalone edit of ALP-2 to succeed and preserve standalone header, status=%d fields=%#v", editResp.StatusCode, putByKey)
+	}
+	mainPage := readBody(t, visit(t, app, "/", sess))
+	if !strings.Contains(mainPage, `data-issue-key="ALP-1"`) {
+		t.Fatalf("standalone tab edit must not clobber ALP-1 in main workspace drawer")
+	}
+}
+
+func TestIssueDrawerExpandSprintsAndClearAllSprints(t *testing.T) {
+	var clearedPayload map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case r.URL.Path == "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case r.URL.Path == "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			fmt.Fprint(w, `{"total":0,"issues":[]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" && r.Method == http.MethodGet:
+			fmt.Fprint(w, `{"key":"ALP-1","fields":{"summary":"Multi sprint issue","status":{"name":"To Do"},"project":{"id":"100"},"customfield_10020":[{"id":49,"name":"Sprint 49","state":"closed"},{"id":51,"name":"Sprint 51","state":"active"}]}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/editmeta":
+			fmt.Fprint(w, `{"fields":{"summary":{"name":"Summary","schema":{"type":"string","system":"summary"}}}}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1/transitions":
+			fmt.Fprint(w, `{"transitions":[]}`)
+		case r.URL.Path == "/ex/jira/site-a/rest/api/3/issue/ALP-1" && r.Method == http.MethodPut:
+			_ = json.NewDecoder(r.Body).Decode(&clearedPayload)
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// 1. Open drawer -> shows expandable list with both Sprint 49 (已結束) and Sprint 51 (進行中) + clear button
+	req := httptest.NewRequest(http.MethodGet, "/issues/ALP-1", nil)
+	req.Header.Set(drawerHeader, "1")
+	req.AddCookie(sess)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawerHTML := readBody(t, resp)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(drawerHTML, "共 2 個") || !strings.Contains(drawerHTML, "Sprint 49") || !strings.Contains(drawerHTML, "已結束") || !strings.Contains(drawerHTML, "Sprint 51") || !strings.Contains(drawerHTML, "進行中") || !strings.Contains(drawerHTML, "清除所有 Sprint 關聯") {
+		t.Fatalf("expected expandable sprints list and clear button, got %d:\n%s", resp.StatusCode, drawerHTML)
+	}
+
+	// 2. Clear all Sprints -> sends customfield_10020=null and updates drawer to 未排入
+	clrReq := httptest.NewRequest(http.MethodPost, "/issues/ALP-1/sprint/clear", strings.NewReader(url.Values{
+		"site_id":    {"site-a"},
+		"project_id": {"100"},
+	}.Encode()))
+	clrReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	clrReq.Header.Set(drawerHeader, "1")
+	clrReq.AddCookie(sess)
+	clrResp, err := app.Test(clrReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clrHTML := readBody(t, clrResp)
+	clrResp.Body.Close()
+	fields, _ := clearedPayload["fields"].(map[string]any)
+	val, hasKey := fields["customfield_10020"]
+	if clrResp.StatusCode != 200 || !hasKey || val != nil || !strings.Contains(clrHTML, "已清除所有 Sprint 關聯") || !strings.Contains(clrHTML, "未排入") || strings.Contains(clrHTML, `action="/issues/ALP-1/sprint/clear"`) {
+		t.Fatalf("expected all sprints cleared, status=%d payload=%#v html:\n%s", clrResp.StatusCode, clearedPayload, clrHTML)
+	}
+}

@@ -144,6 +144,12 @@ type linkDirectionOption struct {
 	Label string // "blocks" or "is blocked by"
 }
 
+type issueSprint struct {
+	ID    int
+	Name  string
+	State string
+}
+
 type issueDetail struct {
 	Key           string
 	Summary       string
@@ -157,6 +163,8 @@ type issueDetail struct {
 	Points        string
 	PointsFieldID string
 	Sprint        string
+	SprintFieldID string
+	Sprints       []issueSprint
 	Description   string
 	HasRichFormat bool
 	Labels        []string
@@ -802,6 +810,24 @@ func (p provider) addIssueToSprint(ctx context.Context, token, siteID string, sp
 	}, nil)
 }
 
+func (p provider) clearIssueSprints(ctx context.Context, token, siteID, issueKey, sprintFieldID string) error {
+	if sprintFieldID == "" {
+		sprintFieldID = "customfield_10020"
+	}
+	err := p.updateIssue(ctx, token, siteID, issueKey, map[string]any{
+		sprintFieldID: nil,
+	})
+	if err == nil {
+		return nil
+	}
+	if backlogErr := p.postJiraJSON(ctx, token, siteID, "/rest/agile/1.0/backlog/issue", map[string]any{
+		"issues": []string{issueKey},
+	}, nil); backlogErr == nil {
+		return nil
+	}
+	return err
+}
+
 func (p provider) issueTypes(ctx context.Context, token, siteID, projectID string) ([]issueType, error) {
 	var all []issueType
 	startAt := 0
@@ -970,6 +996,33 @@ func scopeJQLToProject(projectID, rawJQL string) string {
 		return fmt.Sprintf("project = %s %s", projectID, orderPart)
 	}
 	return fmt.Sprintf("project = %s AND (%s) %s", projectID, filterPart, orderPart)
+}
+
+func extractSprints(raw any) []issueSprint {
+	var out []issueSprint
+	addOne := func(m map[string]any) {
+		name, _ := m["name"].(string)
+		if name == "" {
+			return
+		}
+		var id int
+		if f, ok := m["id"].(float64); ok {
+			id = int(f)
+		}
+		state, _ := m["state"].(string)
+		out = append(out, issueSprint{ID: id, Name: name, State: state})
+	}
+	switch v := raw.(type) {
+	case []any:
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok {
+				addOne(m)
+			}
+		}
+	case map[string]any:
+		addOne(v)
+	}
+	return out
 }
 
 func extractSprintName(raw any) string {
@@ -1460,6 +1513,8 @@ func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQu
 		Points:        points,
 		PointsFieldID: pointsField,
 		Sprint:        base.Sprint,
+		SprintFieldID: sprintField,
+		Sprints:       extractSprints(res.Fields[sprintField]),
 		Description:   desc,
 		HasRichFormat: rich,
 		Labels:        extractLabels(res.Fields["labels"]),
