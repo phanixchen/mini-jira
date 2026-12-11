@@ -1,5 +1,7 @@
 # Mini Jira
 
+**繁體中文** | [English](README.en.md)
+
 在本機啟動個人輕量 Jira 工作台，透過 Atlassian OAuth 2.0（3LO）登入並操作已授權的 Jira Cloud 站台。
 
 ## 效能實測（vs 原生 Jira Cloud）
