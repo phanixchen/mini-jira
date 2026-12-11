@@ -4152,3 +4152,85 @@ func TestEpicIssueDisplaysChildIssuesSeparatelyFromLinkedIssues(t *testing.T) {
 		t.Fatalf("expected standalone Epic page to list child issues with standalone tab links, got:\n%s", standaloneHTML)
 	}
 }
+
+func TestBoardAsyncShellAndPartialReload(t *testing.T) {
+	sprintCalls := 0
+	cardSummary := "Initial card"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			fmt.Fprint(w, `{"access_token":"tok-1","expires_in":3600}`)
+		case "/me":
+			fmt.Fprint(w, `{"account_id":"acct-1"}`)
+		case "/oauth/token/accessible-resources":
+			fmt.Fprint(w, `[{"id":"site-a","name":"Alpha Site","url":"https://alpha.atlassian.net","scopes":["read:jira-work","write:jira-work"]}]`)
+		case "/ex/jira/site-a/rest/api/3/project/search":
+			fmt.Fprint(w, `{"values":[{"id":"100","key":"ALP","name":"Alpha Project"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board":
+			fmt.Fprint(w, `{"values":[{"id":10,"name":"Alpha Scrum","type":"scrum"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint":
+			sprintCalls++
+			fmt.Fprint(w, `{"isLast":true,"values":[{"id":51,"name":"Sprint 51","state":"active"}]}`)
+		case "/ex/jira/site-a/rest/agile/1.0/board/10/sprint/51/issue":
+			fmt.Fprintf(w, `{"total":1,"issues":[{"key":"ALP-1","fields":{"summary":%q,"status":{"id":"1","name":"To Do"},"project":{"id":"100"}}}]}`, cardSummary)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	app := newScopeTestApp(upstream, t.TempDir())
+	sess := signIn(t, app, "granted")
+	postForm(t, app, "/scope/site", url.Values{"site_id": {"site-a"}}, sess)
+	postForm(t, app, "/scope/project", url.Values{"project_id": {"100"}}, sess)
+	postForm(t, app, "/scope/board", url.Values{"board_id": {"10"}}, sess)
+
+	// 1. Browser visit (Accept: text/html) before cache returns instant shell with 0 Jira sprint calls
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	req.AddCookie(sess)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shellHTML := readBody(t, resp)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || sprintCalls != 0 || !strings.Contains(shellHTML, `data-board-async="/board/content"`) || !strings.Contains(shellHTML, "載入 Sprint 看板中") {
+		t.Fatalf("expected instant async board shell with 0 sprint calls, got status=%d calls=%d:\n%s", resp.StatusCode, sprintCalls, shellHTML)
+	}
+
+	// 2. Async GET /board/content loads Sprint board and returns partial without outer <html>
+	partHTML := readBody(t, visit(t, app, "/board/content", sess))
+	if sprintCalls != 1 || !strings.Contains(partHTML, "Initial card") || strings.Contains(partHTML, "<html") {
+		t.Fatalf("expected board_content partial with Initial card, calls=%d:\n%s", sprintCalls, partHTML)
+	}
+
+	// 3. Subsequent browser visit renders cached board immediately without loading shell
+	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req2.Header.Set("Accept", "text/html")
+	req2.AddCookie(sess)
+	resp2, err := app.Test(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cachedHTML := readBody(t, resp2)
+	resp2.Body.Close()
+	if sprintCalls != 1 || strings.Contains(cachedHTML, `data-board-async=`) || !strings.Contains(cachedHTML, "Initial card") {
+		t.Fatalf("expected cached board directly on revisit, calls=%d:\n%s", sprintCalls, cachedHTML)
+	}
+
+	// 4. Partial POST /board/reload refreshes from Jira and returns updated partial
+	cardSummary = "Refreshed card"
+	relReq := httptest.NewRequest(http.MethodPost, "/board/reload", nil)
+	relReq.Header.Set(boardHeader, "1")
+	relReq.AddCookie(sess)
+	relResp, err := app.Test(relReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relHTML := readBody(t, relResp)
+	relResp.Body.Close()
+	if relResp.StatusCode != 200 || sprintCalls != 2 || !strings.Contains(relHTML, "Refreshed card") || strings.Contains(relHTML, "<html") {
+		t.Fatalf("expected partial reload with Refreshed card, status=%d calls=%d:\n%s", relResp.StatusCode, sprintCalls, relHTML)
+	}
+}

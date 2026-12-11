@@ -31,6 +31,7 @@ const sessionCookie = "mini_jira_session"
 const drawerHeader = "X-Mini-Jira-Drawer"
 const modalHeader = "X-Mini-Jira-Modal"
 const standaloneHeader = "X-Mini-Jira-Standalone"
+const boardHeader = "X-Mini-Jira-Board"
 
 const (
 	pageBoard  = "board"
@@ -39,6 +40,14 @@ const (
 
 func isDrawerRequest(c fiber.Ctx) bool {
 	return c.Get(drawerHeader) == "1"
+}
+
+func isBoardRequest(c fiber.Ctx) bool {
+	return c.Get(boardHeader) == "1"
+}
+
+func wantsAsyncBoardShell(c fiber.Ctx) bool {
+	return c.Query("sync") != "1" && strings.Contains(c.Get("Accept"), "text/html")
 }
 
 func isStandaloneRequest(c fiber.Ctx) bool {
@@ -910,11 +919,16 @@ func homeData(entry session, activeTab, message string, createForm *createFormVi
 	var board *boardView
 	var currentSprint *sprint
 	var search *searchView
+	boardPending := false
 	if _, _, _, ok := entry.activeBoardScope(); ok {
 		if activeTab == pageBoard {
-			b := entry.board
-			board = &b
-			currentSprint = b.currentSprint()
+			if entry.board.matches(entry.scope) {
+				b := entry.board
+				board = &b
+				currentSprint = b.currentSprint()
+			} else {
+				boardPending = true
+			}
 		} else {
 			s := entry.search
 			search = &s
@@ -937,6 +951,7 @@ func homeData(entry session, activeTab, message string, createForm *createFormVi
 		"Boards":          entry.scope.boards,
 		"CurrentBoard":    entry.currentBoard(),
 		"Board":           board,
+		"BoardPending":    boardPending,
 		"CurrentSprint":   currentSprint,
 		"Search":          search,
 		"Drawer":          drawer,
@@ -1185,7 +1200,12 @@ func newApp(p provider, dataDir string) *fiber.App {
 	handleTabPage := func(tab string) fiber.Handler {
 		return func(c fiber.Ctx) error {
 			key := c.Cookies(sessionCookie)
-			entry := ensureScopeViews(c, key, store.current(key), tab == pageSearch)
+			entry := store.current(key)
+			if tab == pageBoard && wantsAsyncBoardShell(c) && !entry.board.matches(entry.scope) {
+				// Return instant shell with loading spinner; browser fetches /board/content asynchronously
+			} else {
+				entry = ensureScopeViews(c, key, entry, tab == pageSearch)
+			}
 			openModal := c.Query("create") == "1" || c.Query("create_from") != "" || c.Query("issue_type") != "" || entry.pendingSprintRetry != nil
 			var form *createFormView
 			if openModal {
@@ -1196,6 +1216,28 @@ func newApp(p provider, dataDir string) *fiber.App {
 	}
 	app.Get("/", handleTabPage(pageBoard))
 	app.Get("/board", handleTabPage(pageBoard))
+	app.Get("/board/content", func(c fiber.Ctx) error {
+		key := c.Cookies(sessionCookie)
+		entry := store.current(key)
+		if entry.token == "" {
+			return c.Status(401).SendString(`<p class="notice notice-err" role="alert">登入已過期，請重新整理並登入。</p>`)
+		}
+		if _, _, _, ok := entry.activeBoardScope(); !ok {
+			return c.Status(200).SendString("")
+		}
+		if !entry.board.matches(entry.scope) {
+			bv, _ := loadBoard(c.Context(), p, entry, 0)
+			entry.board = bv
+			store.update(key, func(e *session) {
+				e.board = bv
+			})
+		}
+		b := entry.board
+		return c.Status(200).Render("board_content", fiber.Map{
+			"Board":         &b,
+			"CurrentSprint": b.currentSprint(),
+		})
+	})
 	app.Get("/search", handleTabPage(pageSearch))
 	app.Get("/issues/new", func(c fiber.Ctx) error {
 		key := c.Cookies(sessionCookie)
@@ -1402,20 +1444,40 @@ func newApp(p provider, dataDir string) *fiber.App {
 		key := c.Cookies(sessionCookie)
 		entry := store.current(key)
 		if entry.token == "" {
+			if isBoardRequest(c) {
+				return c.Status(401).SendString(`<p class="notice notice-err" role="alert">登入已過期，請重新整理並登入。</p>`)
+			}
 			return c.Redirect().To("/")
 		}
 		if _, _, _, ok := entry.activeBoardScope(); !ok {
+			if isBoardRequest(c) {
+				return c.Status(400).SendString(`<p class="notice notice-err" role="alert">請先選擇站台、專案與 Board。</p>`)
+			}
 			return renderHome(c, 400, entry, "請先選擇站台、專案與 Board。", nil)
 		}
 		bv, err := loadBoard(c.Context(), p, entry, entry.board.SprintID)
 		if err != nil {
 			preserved := entry
 			preserved.board.Error = bv.Error
+			if isBoardRequest(c) {
+				b := preserved.board
+				return c.Status(502).Render("board_content", fiber.Map{
+					"Board":         &b,
+					"CurrentSprint": b.currentSprint(),
+				})
+			}
 			return renderHome(c, 502, preserved, "", nil)
 		}
 		store.update(key, func(e *session) {
 			e.board = bv
 		})
+		if isBoardRequest(c) {
+			b := bv
+			return c.Status(200).Render("board_content", fiber.Map{
+				"Board":         &b,
+				"CurrentSprint": b.currentSprint(),
+			})
+		}
 		return c.Redirect().To("/")
 	})
 	app.Get("/issues/:key", func(c fiber.Ctx) error {

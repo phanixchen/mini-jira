@@ -542,6 +542,16 @@
       scrollbar-width: thin;
       scrollbar-color: var(--border-strong) transparent;
     }
+    .board-loading {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.75rem;
+      min-height: 18rem;
+      color: var(--ink-muted);
+      font-size: var(--text-sm);
+    }
     .board-column {
       flex: 0 0 17.5rem;
       min-width: 17.5rem;
@@ -1421,83 +1431,24 @@
     {{if and .CurrentProject (not .CurrentBoard)}}
     <p class="empty-state">已選擇專案，請選擇常用的 Scrum Board 以檢視看板與查詢。</p>
     {{end}}
-    {{if .Board}}
-    <section class="sprint-board" aria-label="Sprint 看板">
-      <div class="board-header">
-        <div class="board-title-group">
-          <h2>Sprint 看板</h2>
-          {{if .CurrentSprint}}<span class="board-subtitle">{{.CurrentSprint.Name}}</span>{{end}}
-        </div>
-        <div class="header-actions">
-          {{if and .CurrentSprint .Board.Assignees}}
-          <details class="assignee-filter" id="board-assignee-filter">
-            <summary id="board-assignee-summary">篩選負責人（全部）▾</summary>
-            <div class="assignee-filter-menu" role="group" aria-label="依負責人篩選看板卡片">
-              {{range .Board.Assignees}}
-              <label><input type="checkbox" value="{{.}}" data-board-assignee-option> {{.}}</label>
-              {{end}}
-              <div class="assignee-filter-actions">
-                <button type="button" class="btn-quiet" id="board-assignee-clear">清除篩選</button>
-              </div>
-            </div>
-          </details>
-          {{end}}
-          <a href="/issues/new?create_from=board&return_to=board" class="btn open-create-modal">從看板開票</a>
-          <form method="post" action="/board/reload">
-            <button type="submit">重新載入看板</button>
-          </form>
-        </div>
-      </div>
-      {{if .Board.Error}}
-      <p class="notice notice-err" role="alert">{{.Board.Error}}</p>
-      {{end}}
-      {{if and .Board.Loaded (not .Board.Sprints)}}
-      <p class="empty-state">目前沒有進行中的 Sprint。</p>
-      {{else if .Board.Sprints}}
-      {{if gt (len .Board.Sprints) 1}}
-      <form class="sprint-picker" method="post" action="/board/sprint">
-        <label>目標 Sprint
-          <select name="sprint_id">
-            <option value="">選擇進行中的 Sprint</option>
-            {{range .Board.Sprints}}
-            <option value="{{.ID}}"{{if and $.CurrentSprint (eq $.CurrentSprint.ID .ID)}} selected{{end}}>{{.Name}}</option>
-            {{end}}
-          </select>
-        </label>
-        <button type="submit">切換 Sprint</button>
-      </form>
-      {{if not .CurrentSprint}}
-      <p class="empty-state">請選擇目標 Sprint 以檢視看板。</p>
-      {{end}}
-      {{end}}
-      {{if .CurrentSprint}}
-      {{if .Board.Columns}}
-      <div class="board-columns">
-        {{range .Board.Columns}}
-        <div class="board-column" data-column-status="{{.Status}}">
-          <h3><span>{{.Status}}</span><span class="board-column-count" data-column-count>{{len .Cards}}</span></h3>
-          <div class="board-column-cards">
-            {{range .Cards}}
-            <article class="board-card" data-card-key="{{.Key}}" data-assignee="{{.Assignee}}">
-              <div class="board-card-top">
-                <div class="board-card-key">{{if .URL}}<span class="key-link-group"><a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="jira-ext-link" title="在新分頁開啟 Jira 原頁">{{.Key}}<svg class="jira-ext-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.5 2.5l-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg></a><button type="button" class="copy-jira-link" data-copy-url="{{.URL}}" title="複製 Jira 連結" aria-label="複製 {{.Key}} 的 Jira 連結"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></span>{{else}}<strong>{{.Key}}</strong>{{end}}</div>
-                <a href="/issues/{{.Key}}" class="board-card-edit open-drawer" data-issue-key="{{.Key}}">編輯</a>
-              </div>
-              <div class="board-card-epic" data-card-epic title="{{.Epic}}"{{if not .Epic}} style="display: none;"{{end}}>{{.Epic}}</div>
-              <div class="board-card-summary"><a href="/issues/{{.Key}}" class="open-drawer summary-with-icon" data-issue-key="{{.Key}}">{{template "issue_type_icon" .TypeBadge}}<span data-card-summary>{{.Summary}}</span></a></div>
-              <div class="board-card-meta"><span class="key-link-group"><span data-card-assignee>負責人：{{.Assignee}}</span>{{if .AssigneeID}}<button type="button" class="copy-jira-link" data-copy-url="{{.AssigneeID}}" data-copy-title="複製負責人 ID" title="複製負責人 ID" aria-label="複製 {{.Assignee}} 的 ID"><svg class="copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button>{{end}}</span><span data-card-points{{if not .Points}} style="display: none;"{{end}}>{{if .Points}}點數：{{.Points}}{{end}}</span></div>
-            </article>
-            {{end}}
+    {{if or .BoardPending .Board}}
+    <div id="sprint-board-host"{{if .BoardPending}} data-board-async="/board/content"{{end}}>
+      {{if .BoardPending}}
+      <section class="sprint-board" aria-label="Sprint 看板">
+        <div class="board-header">
+          <div class="board-title-group">
+            <h2>Sprint 看板</h2>
           </div>
         </div>
-        {{end}}
-      </div>
+        <div class="board-loading" role="status" aria-live="polite">
+          <div class="spinner" aria-hidden="true"></div>
+          <span>載入 Sprint 看板中…</span>
+        </div>
+      </section>
       {{else}}
-      <p class="empty-state">此 Sprint 目前沒有符合目前專案與 Board Filter 的卡片。</p>
+      {{template "board_content" .}}
       {{end}}
-      {{end}}
-      {{end}}
-    </section>
+    </div>
     {{end}}
     {{if .Search}}
     <section class="issue-search" aria-label="專案查詢">
@@ -1745,8 +1696,10 @@
           form.submit();
         }
       });
-      var filterDetails = document.getElementById("board-assignee-filter");
-      if (filterDetails) {
+      var bindAssigneeFilter = function () {
+        var filterDetails = document.getElementById("board-assignee-filter");
+        if (!filterDetails || filterDetails.dataset.bound === "1") return;
+        filterDetails.dataset.bound = "1";
         var summaryEl = document.getElementById("board-assignee-summary");
         var clearBtn = document.getElementById("board-assignee-clear");
         var applyAssigneeFilter = function () {
@@ -1775,10 +1728,61 @@
             applyAssigneeFilter();
           });
         }
-        document.addEventListener("click", function (e) {
-          if (filterDetails.open && !filterDetails.contains(e.target)) {
-            filterDetails.open = false;
+      };
+      document.addEventListener("click", function (e) {
+        var filterDetails = document.getElementById("board-assignee-filter");
+        if (filterDetails && filterDetails.open && !filterDetails.contains(e.target)) {
+          filterDetails.open = false;
+        }
+      });
+      bindAssigneeFilter();
+      var boardHost = document.getElementById("sprint-board-host");
+      if (boardHost && window.fetch) {
+        var showBoardState = function (isErr, text) {
+          boardHost.innerHTML = "";
+          var sec = document.createElement("section");
+          sec.className = "sprint-board";
+          sec.setAttribute("aria-label", "Sprint 看板");
+          sec.innerHTML = '<div class="board-header"><div class="board-title-group"><h2>Sprint 看板</h2></div></div>';
+          if (isErr) {
+            var p = document.createElement("p");
+            p.className = "notice notice-err";
+            p.setAttribute("role", "alert");
+            p.textContent = text;
+            sec.appendChild(p);
+          } else {
+            var box = document.createElement("div");
+            box.className = "board-loading";
+            box.setAttribute("role", "status");
+            box.setAttribute("aria-live", "polite");
+            box.innerHTML = '<div class="spinner" aria-hidden="true"></div>';
+            var sp = document.createElement("span");
+            sp.textContent = text;
+            box.appendChild(sp);
+            sec.appendChild(box);
           }
+          boardHost.appendChild(sec);
+        };
+        var loadBoardPartial = function (url, opts) {
+          fetch(url, opts)
+            .then(function (r) { return r.text(); })
+            .then(function (html) {
+              boardHost.innerHTML = html;
+              boardHost.removeAttribute("data-board-async");
+              bindAssigneeFilter();
+            })
+            .catch(function () {
+              showBoardState(true, "無法載入 Sprint 看板，請重新整理再試。");
+            });
+        };
+        if (boardHost.dataset.boardAsync) {
+          loadBoardPartial(boardHost.dataset.boardAsync, { headers: { "X-Mini-Jira-Board": "1" } });
+        }
+        boardHost.addEventListener("submit", function (e) {
+          if (!e.target.matches("form[data-board-reload-form]")) return;
+          e.preventDefault();
+          showBoardState(false, "重新載入 Sprint 看板中…");
+          loadBoardPartial(e.target.getAttribute("action"), { method: "POST", headers: { "X-Mini-Jira-Board": "1" } });
         });
       }
       var queryPanel = document.getElementById("search-query-panel");
