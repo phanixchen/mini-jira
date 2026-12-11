@@ -502,21 +502,31 @@ func ensureSearchView(ctx context.Context, p provider, entry session) searchView
 			BoardID:   curBoard.ID,
 		}
 	}
+	var wg sync.WaitGroup
 	if !sv.FiltersLoaded {
-		if filters, err := p.myFilters(ctx, entry.token, curSite.ID); err == nil {
-			sv.Filters = filters
-			sv.FiltersError = ""
-			sv.FiltersLoaded = true
-		} else {
-			sv.FiltersError = "無法載入已存 Filter 清單。"
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if filters, err := p.myFilters(ctx, entry.token, curSite.ID); err == nil {
+				sv.Filters = filters
+				sv.FiltersError = ""
+				sv.FiltersLoaded = true
+			} else {
+				sv.FiltersError = "無法載入已存 Filter 清單。"
+			}
+		}()
 	}
 	if !sv.AssigneesLoaded && curProj.Key != "" {
-		if users, err := p.assignableUsers(ctx, entry.token, curSite.ID, curProj.Key); err == nil {
-			sv.Assignees = users
-			sv.AssigneesLoaded = true
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if users, err := p.assignableUsers(ctx, entry.token, curSite.ID, curProj.Key); err == nil {
+				sv.Assignees = users
+				sv.AssigneesLoaded = true
+			}
+		}()
 	}
+	wg.Wait()
 	return sv
 }
 
@@ -701,15 +711,35 @@ func populateDrawerActions(ctx context.Context, p provider, entry session, curSi
 	}
 	dv.CanClearSprints = true
 	dv.HasRemovableSprint = hasRemovableSprint(dv.Issue.Sprints)
-	if transitions, err := p.issueTransitions(ctx, entry.token, curSite.ID, dv.Issue.Key); err == nil {
-		dv.Transitions = transitions
-	}
-	if linkOpts, err := p.issueLinkTypes(ctx, entry.token, curSite.ID); err == nil && len(linkOpts) > 0 {
+	var transitions []issueTransition
+	var linkOpts []linkDirectionOption
+	var meta map[string]editFieldMeta
+	var metaErr error
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		if t, err := p.issueTransitions(ctx, entry.token, curSite.ID, dv.Issue.Key); err == nil {
+			transitions = t
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if opts, err := p.issueLinkTypes(ctx, entry.token, curSite.ID); err == nil && len(opts) > 0 {
+			linkOpts = opts
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		meta, metaErr = p.editFields(ctx, entry.token, curSite.ID, dv.Issue.Key)
+	}()
+	wg.Wait()
+	dv.Transitions = transitions
+	if len(linkOpts) > 0 {
 		dv.LinkOptions = linkOpts
 		dv.CanManageLinks = true
 	}
-	meta, err := p.editFields(ctx, entry.token, curSite.ID, dv.Issue.Key)
-	if err != nil || len(meta) == 0 {
+	if metaErr != nil || len(meta) == 0 {
 		return
 	}
 	for id, f := range meta {
@@ -740,14 +770,31 @@ func populateDrawerActions(ctx context.Context, p provider, entry session, curSi
 			dv.StoryPointsFieldID = id
 		}
 	}
+	var epicOpts []epicOption
+	var users []assignableUser
+	var usersErr error
+	var optWG sync.WaitGroup
 	if dv.EditEpic {
-		epics, err := p.projectEpics(ctx, entry.token, curSite.ID, curProj.ID)
-		if err != nil {
-			epics = nil
-		}
+		optWG.Add(1)
+		go func() {
+			defer optWG.Done()
+			if epics, err := p.projectEpics(ctx, entry.token, curSite.ID, curProj.ID); err == nil {
+				epicOpts = epics
+			}
+		}()
+	}
+	if dv.EditAssignee && curProj.Key != "" {
+		optWG.Add(1)
+		go func() {
+			defer optWG.Done()
+			users, usersErr = p.assignableUsers(ctx, entry.token, curSite.ID, curProj.Key)
+		}()
+	}
+	optWG.Wait()
+	if dv.EditEpic {
 		if dv.Issue.EpicKey != "" {
 			found := false
-			for _, ep := range epics {
+			for _, ep := range epicOpts {
 				if ep.Key == dv.Issue.EpicKey {
 					found = true
 					break
@@ -755,15 +802,13 @@ func populateDrawerActions(ctx context.Context, p provider, entry session, curSi
 			}
 			if !found {
 				summary := strings.TrimSpace(strings.TrimPrefix(dv.Issue.Epic, dv.Issue.EpicKey))
-				epics = append([]epicOption{{Key: dv.Issue.EpicKey, Summary: summary}}, epics...)
+				epicOpts = append([]epicOption{{Key: dv.Issue.EpicKey, Summary: summary}}, epicOpts...)
 			}
 		}
-		dv.Epics = epics
+		dv.Epics = epicOpts
 	}
 	if dv.EditAssignee {
-		if curProj.Key == "" {
-			dv.EditAssignee = false
-		} else if users, err := p.assignableUsers(ctx, entry.token, curSite.ID, curProj.Key); err != nil {
+		if curProj.Key == "" || usersErr != nil {
 			dv.EditAssignee = false
 		} else {
 			if dv.Issue.AssigneeID != "" {

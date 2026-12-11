@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -517,9 +518,19 @@ func isEpicIssue(fields map[string]any) bool {
 }
 
 func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQuery) ([]boardCard, []boardColumnConfig, error) {
-	cfg := p.boardConfig(ctx, token, q.siteID, q.boardID)
-	pointsField := cfg.EstimationFieldID
-	var cards []boardCard
+	var cfg boardConfiguration
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		cfg = p.boardConfig(ctx, token, q.siteID, q.boardID)
+	}()
+
+	type rawIssue struct {
+		Key    string         `json:"key"`
+		Fields map[string]any `json:"fields"`
+	}
+	var rawIssues []rawIssue
 	startAt := 0
 	for {
 		params := url.Values{
@@ -528,59 +539,61 @@ func (p provider) sprintBoardCards(ctx context.Context, token string, q sprintQu
 		}
 		path := fmt.Sprintf("/rest/agile/1.0/board/%d/sprint/%d/issue?%s", q.boardID, q.sprintID, params.Encode())
 		var page struct {
-			Total  int `json:"total"`
-			Issues []struct {
-				Key    string         `json:"key"`
-				Fields map[string]any `json:"fields"`
-			} `json:"issues"`
+			Total  int        `json:"total"`
+			Issues []rawIssue `json:"issues"`
 		}
 		if err := p.getJiraJSON(ctx, token, q.siteID, path, &page); err != nil {
+			wg.Wait()
 			return nil, nil, err
 		}
-		for _, issue := range page.Issues {
-			if issue.Key == "" {
-				continue
-			}
-			if id := nestedString(issue.Fields, "project", "id"); id != "" && id != q.projectID {
-				continue
-			}
-			if isEpicIssue(issue.Fields) {
-				continue
-			}
-			summary, _ := issue.Fields["summary"].(string)
-			status := nestedString(issue.Fields, "status", "name")
-			statusID := nestedString(issue.Fields, "status", "id")
-			if status == "" {
-				status = "未分類"
-			}
-			assignee := nestedString(issue.Fields, "assignee", "displayName")
-			assigneeID := nestedString(issue.Fields, "assignee", "accountId")
-			if assignee == "" {
-				assignee = "未指派"
-			}
-			points := ""
-			if num, ok := issue.Fields[pointsField].(float64); ok {
-				points = strconv.FormatFloat(num, 'f', -1, 64)
-			}
-			epicKey, epicLabel := extractEpic(issue.Fields, "")
-			cards = append(cards, boardCard{
-				Key:        issue.Key,
-				Summary:    summary,
-				TypeBadge:  makeIssueTypeBadge(nestedString(issue.Fields, "issuetype", "name")),
-				Status:     status,
-				StatusID:   statusID,
-				Assignee:   assignee,
-				AssigneeID: assigneeID,
-				EpicKey:    epicKey,
-				Epic:       epicLabel,
-				Points:     points,
-				URL:        jiraURL(q.siteURL, "/browse/"+url.PathEscape(issue.Key)),
-			})
-		}
+		rawIssues = append(rawIssues, page.Issues...)
 		startAt += len(page.Issues)
 		if len(page.Issues) == 0 || page.Total == 0 || startAt >= page.Total {
 			break
 		}
+	}
+	wg.Wait()
+	pointsField := cfg.EstimationFieldID
+	var cards []boardCard
+	for _, issue := range rawIssues {
+		if issue.Key == "" {
+			continue
+		}
+		if id := nestedString(issue.Fields, "project", "id"); id != "" && id != q.projectID {
+			continue
+		}
+		if isEpicIssue(issue.Fields) {
+			continue
+		}
+		summary, _ := issue.Fields["summary"].(string)
+		status := nestedString(issue.Fields, "status", "name")
+		statusID := nestedString(issue.Fields, "status", "id")
+		if status == "" {
+			status = "未分類"
+		}
+		assignee := nestedString(issue.Fields, "assignee", "displayName")
+		assigneeID := nestedString(issue.Fields, "assignee", "accountId")
+		if assignee == "" {
+			assignee = "未指派"
+		}
+		points := ""
+		if num, ok := issue.Fields[pointsField].(float64); ok {
+			points = strconv.FormatFloat(num, 'f', -1, 64)
+		}
+		epicKey, epicLabel := extractEpic(issue.Fields, "")
+		cards = append(cards, boardCard{
+			Key:        issue.Key,
+			Summary:    summary,
+			TypeBadge:  makeIssueTypeBadge(nestedString(issue.Fields, "issuetype", "name")),
+			Status:     status,
+			StatusID:   statusID,
+			Assignee:   assignee,
+			AssigneeID: assigneeID,
+			EpicKey:    epicKey,
+			Epic:       epicLabel,
+			Points:     points,
+			URL:        jiraURL(q.siteURL, "/browse/"+url.PathEscape(issue.Key)),
+		})
 	}
 	return cards, cfg.Columns, nil
 }
@@ -1594,15 +1607,27 @@ func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQu
 	if key == "" {
 		key = q.issueKey
 	}
-	sprintField, epicLinkField := p.agileFieldIDs(ctx, token, q.siteID)
+	var sprintField, epicLinkField string
+	pointsField := "customfield_10016"
+	var metaWG sync.WaitGroup
+	metaWG.Add(1)
+	go func() {
+		defer metaWG.Done()
+		sprintField, epicLinkField = p.agileFieldIDs(ctx, token, q.siteID)
+	}()
+	if q.boardID > 0 {
+		metaWG.Add(1)
+		go func() {
+			defer metaWG.Done()
+			pointsField = p.boardEstimationField(ctx, token, q.siteID, q.boardID)
+		}()
+	}
+	metaWG.Wait()
+
 	base := extractSearchRow(res.Fields, key, q.siteURL, sprintField, epicLinkField)
 	priority := nestedString(res.Fields, "priority", "name")
 	if priority == "" {
 		priority = "未設定"
-	}
-	pointsField := "customfield_10016"
-	if q.boardID > 0 {
-		pointsField = p.boardEstimationField(ctx, token, q.siteID, q.boardID)
 	}
 	points := ""
 	if num, ok := res.Fields[pointsField].(float64); ok {
@@ -1610,12 +1635,24 @@ func (p provider) issueDetail(ctx context.Context, token string, q issueDetailQu
 	}
 	desc, rich := extractADFText(res.Fields["description"])
 	links := extractIssueLinks(res.Fields["issuelinks"], q.siteURL)
-	p.populateLinkedAssignees(ctx, token, q.siteID, links)
 	epicIssue := isEpicIssue(res.Fields)
 	var epicChildren []epicChildIssue
-	if epicIssue {
-		epicChildren = p.epicChildIssues(ctx, token, q.siteID, q.siteURL, q.projectID, key, epicLinkField)
+	var subWG sync.WaitGroup
+	if len(links) > 0 {
+		subWG.Add(1)
+		go func() {
+			defer subWG.Done()
+			p.populateLinkedAssignees(ctx, token, q.siteID, links)
+		}()
 	}
+	if epicIssue {
+		subWG.Add(1)
+		go func() {
+			defer subWG.Done()
+			epicChildren = p.epicChildIssues(ctx, token, q.siteID, q.siteURL, q.projectID, key, epicLinkField)
+		}()
+	}
+	subWG.Wait()
 	return issueDetail{
 		Key:           base.Key,
 		Summary:       base.Summary,
